@@ -7,6 +7,9 @@ export interface Preset {
   bpm_min: number | null
   bpm_max: number | null
   energy: number | null
+  rhyme_scheme: string | null
+  syllables_min: number | null
+  syllables_max: number | null
   style_prompt: string | null
   negative_style_prompt: string | null
   sound_scene: string | null
@@ -24,6 +27,9 @@ export interface PresetInput {
   bpm_min?: number | null
   bpm_max?: number | null
   energy?: number | null
+  rhyme_scheme?: string | null
+  syllables_min?: number | null
+  syllables_max?: number | null
   style_prompt?: string | null
   negative_style_prompt?: string | null
   sound_scene?: string | null
@@ -51,6 +57,8 @@ export interface Song {
   analysis: Record<string, unknown> | null
   generation_settings: GenerationSettings | null
   preset_id: UUID | null
+  reference_folder_id: number | null
+  reference_folder_name: string | null
   kind: string
   analysis_status: ReferenceAnalysisStatus | null
   created_at: string
@@ -70,6 +78,7 @@ export interface SongCreateInput {
   idea: string
   title?: string | null
   preset_id?: UUID | null
+  reference_folder_id: number
 }
 
 export interface SongUpdateInput {
@@ -81,6 +90,7 @@ export interface SongUpdateInput {
   analysis?: Record<string, unknown> | null
   generation_settings?: GenerationSettings | null
   preset_id?: UUID | null
+  reference_folder_id?: number | null
 }
 
 export interface SongExport {
@@ -104,6 +114,8 @@ export interface SongChatResponse {
   reply: string
   lyrics: string | null
   messages: ChatMessage[]
+  reference_warnings?: string[] | null
+  reference_notice?: string | null
 }
 
 export type ReferenceAnalysisStatus = 'pending' | 'done' | 'failed'
@@ -121,4 +133,111 @@ export interface LyricsDraftInput {
 
 export interface LyricsDraftResult {
   variants: string[]
+  reference_warnings?: string[] | null
+  reference_notice?: string | null
+}
+
+export type LineAction = 'variants' | 'continue' | 'rewrite' | 'rhyme' | 'flow' | 'vocal'
+
+export interface LineActionInput {
+  action: LineAction
+  line: string
+  selection?: string | null
+}
+
+export interface LineActionResult {
+  variants: string[]
+  note?: string | null
+  reference_warnings?: string[] | null
+  reference_notice?: string | null
+  quality_warnings?: string[] | null
+}
+
+export interface ContinueSectionResult {
+  variants: string[]
+  note?: string | null
+  reference_warnings?: string[] | null
+  reference_notice?: string | null
+  quality_warnings?: string[] | null
+}
+
+export type ReferenceFolderIndexStatus = 'idle' | 'indexing' | 'indexed' | 'error'
+
+export interface ReferenceFolder {
+  id: number
+  name: string
+  texts_count: number
+  songs_count: number
+  index_status: ReferenceFolderIndexStatus
+  index_error: string | null
+  indexed_at: string | null
+  created_at: string
+}
+
+export type ReferenceTextIndexStatus = 'pending' | 'indexed' | 'error'
+
+export interface ReferenceText {
+  id: number
+  folder_id: number
+  title: string | null
+  source: 'paste' | 'file'
+  filename: string | null
+  preview: string
+  chars_count: number
+  index_status: ReferenceTextIndexStatus
+  index_error: string | null
+  chunks_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ReferenceTextDetail extends ReferenceText {
+  text: string
+}
+
+export interface ReferenceTextInput {
+  title?: string
+  text: string
+}
+
+export interface ReferenceTextUpdateInput {
+  title?: string
+  text?: string
+}
+
+export type ReferenceUploadErrorCode = 'unsupported_format' | 'empty_file' | 'too_large' | 'parse_error'
+
+export interface ReferenceUploadError {
+  filename: string
+  code: ReferenceUploadErrorCode
+  message: string
+}
+
+export interface ReferenceUploadResult {
+  items: ReferenceTextDetail[]
+  errors: ReferenceUploadError[]
+}
+
+export interface RuleCategory {
+  key: string
+  label: string
+}
+
+export interface Rule {
+  id: number
+  category: string
+  title: string
+  text: string
+  source: string | null
+  is_active: boolean
+  is_default: boolean
+  position: number
+}
+
+export interface RuleInput {
+  category: string
+  title: string
+  text: string
+  is_active?: boolean
+  position?: number
 }

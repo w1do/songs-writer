@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,6 +19,9 @@ class Preset(Base):
     bpm_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bpm_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
     energy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rhyme_scheme: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    syllables_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    syllables_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
     style_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     negative_style_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     sound_scene: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -31,6 +34,32 @@ class Preset(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ReferenceFolder(Base):
+    __tablename__ = "reference_folders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    index_status: Mapped[str] = mapped_column(
+        String(20), default="idle", server_default="idle"
+    )
+    index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    texts: Mapped[list["ReferenceText"]] = relationship(
+        back_populates="folder",
+        cascade="all, delete-orphan",
+        order_by="ReferenceText.created_at",
     )
 
 
@@ -56,6 +85,11 @@ class Song(Base):
         ForeignKey("presets.id", ondelete="SET NULL"),
         nullable=True,
     )
+    reference_folder_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("reference_folders.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -64,11 +98,16 @@ class Song(Base):
     )
 
     preset: Mapped[Preset | None] = relationship()
+    reference_folder: Mapped[ReferenceFolder | None] = relationship()
     messages: Mapped[list["Message"]] = relationship(
         back_populates="song",
         cascade="all, delete-orphan",
         order_by="Message.created_at",
     )
+
+    @property
+    def reference_folder_name(self) -> str | None:
+        return self.reference_folder.name if self.reference_folder is not None else None
 
 
 class Message(Base):
@@ -90,3 +129,58 @@ class Message(Base):
     )
 
     song: Mapped[Song] = relationship(back_populates="messages")
+
+
+class ReferenceText(Base):
+    __tablename__ = "reference_texts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    folder_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("reference_folders.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(300))
+    source: Mapped[str] = mapped_column(
+        String(20), default="paste", server_default="paste"
+    )
+    filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    text: Mapped[str] = mapped_column(Text)
+    index_status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending"
+    )
+    index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunks_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    indexed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    folder: Mapped[ReferenceFolder] = relationship(back_populates="texts")
+
+
+class Rule(Base):
+    __tablename__ = "rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str] = mapped_column(String(50))
+    title: Mapped[str] = mapped_column(String(300))
+    text: Mapped[str] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true"
+    )
+    is_default: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+    seed_key: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

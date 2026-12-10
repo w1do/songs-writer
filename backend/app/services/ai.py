@@ -52,17 +52,25 @@ STYLE_CONTEXT_GUIDANCE = (
 )
 
 PRESET_CONTEXT_FIELDS = (
+    "name",
     "genre",
     "bpm_min",
     "bpm_max",
     "energy",
+    "rhyme_scheme",
+    "syllables_min",
+    "syllables_max",
     "style_prompt",
     "negative_style_prompt",
     "sound_scene",
     "hooks_prompt",
     "effects_prompt",
     "chorus_vocal_style",
+    "description",
 )
+
+# Поля analysis, которые попадают в контекст любого AI-запроса.
+ANALYSIS_CONTEXT_FIELDS = ("theme", "emotion", "genre", "bpm", "energy", "structure")
 
 
 class AIServiceError(Exception):
@@ -89,38 +97,43 @@ def _non_empty(values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-CHAT_PRESET_FIELDS = (
-    "name",
-    "genre",
-    "bpm_min",
-    "bpm_max",
-    "energy",
-    "style_prompt",
-    "negative_style_prompt",
-    "hooks_prompt",
-    "effects_prompt",
-    "chorus_vocal_style",
-)
+def build_song_context(song: Song, preset: Preset | None = None) -> dict[str, Any]:
+    """Контекст песни для любого AI-запроса: всё, что настраивается в песне.
+
+    Набор полей общий для чата и генераций: story, idea, title, analysis
+    (жанр — контекст, а не жёсткое правило), lyrics, generation_settings
+    и track_settings целиком, а также пресет целиком.
+    """
+    analysis = song.analysis or {}
+    generation_settings = song.generation_settings or {}
+    analysis_context = _non_empty(
+        {field: analysis.get(field) for field in ANALYSIS_CONTEXT_FIELDS}
+    )
+    bpm = analysis.get("bpm") or generation_settings.get("bpm")
+    if bpm is not None:
+        analysis_context["bpm"] = bpm
+    context = _non_empty(
+        {
+            "story": song.story,
+            "idea": song.idea,
+            "title": song.title,
+            "analysis": analysis_context or None,
+            "lyrics": song.lyrics,
+            "generation_settings": generation_settings or None,
+            "track_settings": song.track_settings or None,
+        }
+    )
+    preset_context = _preset_context(preset)
+    if preset_context:
+        context["preset"] = preset_context
+    return context
 
 
 def build_chat_context(
     song: Song, preset: Preset | None, history: list[Message]
 ) -> dict[str, Any]:
-    analysis = song.analysis or {}
-    context = _non_empty(
-        {
-            "story": song.story,
-            "idea": song.idea,
-            "genre": analysis.get("genre"),
-            "lyrics": song.lyrics,
-        }
-    )
-    if preset is not None:
-        preset_context = _non_empty(
-            {field: getattr(preset, field) for field in CHAT_PRESET_FIELDS}
-        )
-        if preset_context:
-            context["preset"] = preset_context
+    """Контекст чата: тот же набор полей песни плюс история диалога."""
+    context = build_song_context(song, preset)
     if history:
         context["messages"] = [
             {"role": message.role, "content": message.content} for message in history
@@ -128,30 +141,11 @@ def build_chat_context(
     return context
 
 
-def build_song_context(song: Song, preset: Preset | None = None) -> dict[str, Any]:
-    analysis = song.analysis or {}
-    track_settings = song.track_settings or {}
-    generation_settings = song.generation_settings or {}
-    context = _non_empty(
-        {
-            "idea": song.idea,
-            "title": song.title,
-            "genre": analysis.get("genre"),
-            "bpm": analysis.get("bpm") or generation_settings.get("bpm"),
-            "emotion": analysis.get("emotion"),
-            "lyrics": song.lyrics,
-            "style_prompt": track_settings.get("style_prompt"),
-            "negative_style_prompt": track_settings.get("negative_style_prompt"),
-            "performance": track_settings.get("performance"),
-        }
-    )
-    if preset is not None:
-        preset_context = _non_empty(
-            {field: getattr(preset, field) for field in PRESET_CONTEXT_FIELDS}
-        )
-        if preset_context:
-            context["preset"] = preset_context
-    return context
+def _preset_context(preset: Preset | None) -> dict[str, Any]:
+    """Все пользовательские поля пресета — единый набор для чата и генераций."""
+    if preset is None:
+        return {}
+    return _non_empty({field: getattr(preset, field) for field in PRESET_CONTEXT_FIELDS})
 
 
 def _post_chat_completion(

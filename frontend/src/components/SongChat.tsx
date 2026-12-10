@@ -6,13 +6,20 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/textarea'
 import { useSpeechInput } from '@/hooks/useSpeechInput'
-import type { ChatMessage } from '@/types'
+import { isReferenceFolderErrorCode, type ReferenceFolderErrorCode } from '@/lib/reference'
+import type { ChatMessage, LyricsDraftResult, SongChatResponse } from '@/types'
 
 interface SongChatProps {
   songId: string
   presetId: string
   onPresetChange: (presetId: string) => void
   onLyricsChange: (lyrics: string) => void
+  onReferencesRequired: (code: ReferenceFolderErrorCode) => void
+}
+
+interface ReferenceNote {
+  notice: string | null
+  warnings: string[]
 }
 
 const CREATE_SONG_PROMPT =
@@ -27,10 +34,32 @@ function appendText(current: string, addition: string): string {
 }
 
 function errorMessage(err: unknown): string {
-  return err instanceof ApiError ? err.message : 'Не удалось получить ответ ИИ. Попробуйте ещё раз.'
+  if (err instanceof ApiError) {
+    if (err.code === 'reference_unavailable') {
+      return 'Референсы сейчас недоступны: сервис поиска не отвечает. Попробуйте ещё раз позже.'
+    }
+    return err.message
+  }
+  return 'Не удалось получить ответ ИИ. Попробуйте ещё раз.'
 }
 
-export function SongChat({ songId, presetId, onPresetChange, onLyricsChange }: SongChatProps) {
+function referenceNoteFrom(
+  response: SongChatResponse | LyricsDraftResult
+): ReferenceNote | null {
+  const warnings = response.reference_warnings ?? []
+  if (!response.reference_notice && warnings.length === 0) {
+    return null
+  }
+  return { notice: response.reference_notice ?? null, warnings }
+}
+
+export function SongChat({
+  songId,
+  presetId,
+  onPresetChange,
+  onLyricsChange,
+  onReferencesRequired,
+}: SongChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [input, setInput] = useState('')
@@ -38,9 +67,18 @@ export function SongChat({ songId, presetId, onPresetChange, onLyricsChange }: S
   const [error, setError] = useState<string | null>(null)
   const [draftVariants, setDraftVariants] = useState<string[]>([])
   const [draftPending, setDraftPending] = useState(false)
+  const [referenceNote, setReferenceNote] = useState<ReferenceNote | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
   const speech = useSpeechInput((text) => setInput((current) => appendText(current, text)))
+
+  function handleError(err: unknown) {
+    if (err instanceof ApiError && err.status === 409 && isReferenceFolderErrorCode(err.code)) {
+      onReferencesRequired(err.code)
+      return
+    }
+    setError(errorMessage(err))
+  }
 
   useEffect(() => {
     let active = true
@@ -75,15 +113,17 @@ export function SongChat({ songId, presetId, onPresetChange, onLyricsChange }: S
     speech.stop()
     setPending(true)
     setError(null)
+    setReferenceNote(null)
     try {
       const response = await aiApi.chat(songId, message)
       setMessages((current) => [...current, ...response.messages])
+      setReferenceNote(referenceNoteFrom(response))
       if (response.lyrics !== null) {
         onLyricsChange(response.lyrics)
       }
       setInput((current) => (current.trim() === message ? '' : current))
     } catch (err) {
-      setError(errorMessage(err))
+      handleError(err)
     } finally {
       setPending(false)
     }
@@ -95,11 +135,13 @@ export function SongChat({ songId, presetId, onPresetChange, onLyricsChange }: S
     }
     setDraftPending(true)
     setError(null)
+    setReferenceNote(null)
     try {
       const response = await aiApi.draftLyrics(songId, presetId || null)
       setDraftVariants(response.variants)
+      setReferenceNote(referenceNoteFrom(response))
     } catch (err) {
-      setError(errorMessage(err))
+      handleError(err)
     } finally {
       setDraftPending(false)
     }
@@ -172,6 +214,26 @@ export function SongChat({ songId, presetId, onPresetChange, onLyricsChange }: S
           ))}
           {pending && <p className="mr-auto text-sm text-muted-foreground">ИИ думает...</p>}
         </div>
+        {referenceNote && (
+          <div
+            role="status"
+            className="flex flex-col gap-1 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {referenceNote.notice && <p>{referenceNote.notice}</p>}
+            {referenceNote.warnings.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <p className="text-amber-700 dark:text-amber-400">
+                  Эти строки похожи на референс — перепишите их:
+                </p>
+                <ul className="list-disc pl-4">
+                  {referenceNote.warnings.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
         {speech.listening && speech.transcript && (
           <p className="text-xs text-muted-foreground">Распознаётся: {speech.transcript}</p>
         )}

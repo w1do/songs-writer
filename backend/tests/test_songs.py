@@ -10,6 +10,7 @@ from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app.models import Preset, Song
 from app.presets import router as presets_router
+from app.references import router as references_router
 from app.schemas import PresetCreate, ReferenceAnalysis
 from app.services.ai import (
     GENERATED_PRESET_KEY,
@@ -39,11 +40,23 @@ def client(monkeypatch):
                 "ALTER TABLE songs ADD COLUMN IF NOT EXISTS analysis_status VARCHAR(20)"
             )
         )
-        connection.execute(text("TRUNCATE songs, messages, presets CASCADE"))
+        connection.execute(
+            text(
+                "ALTER TABLE songs ADD COLUMN IF NOT EXISTS reference_folder_id "
+                "INTEGER REFERENCES reference_folders(id) ON DELETE SET NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "TRUNCATE songs, messages, presets, reference_folders, "
+                "reference_texts CASCADE"
+            )
+        )
 
     app = FastAPI()
     app.include_router(auth.router)
     app.include_router(presets_router)
+    app.include_router(references_router)
     app.include_router(songs_router)
     test_client = TestClient(app)
     response = test_client.post(
@@ -64,7 +77,19 @@ def create_preset(client):
 
 
 def create_song(client, **overrides):
-    response = client.post("/songs", json={"idea": "rainy city at night", **overrides})
+    payload = {"idea": "rainy city at night"}
+    if "reference_folder_id" not in overrides:
+        payload["reference_folder_id"] = create_reference_folder(client)["id"]
+    payload.update(overrides)
+    response = client.post("/songs", json=payload)
+    assert response.status_code == 201
+    return response.json()
+
+
+def create_reference_folder(client):
+    response = client.post(
+        "/reference-folders", json={"name": f"RAP {uuid.uuid4().hex[:8]}"}
+    )
     assert response.status_code == 201
     return response.json()
 
@@ -412,6 +437,9 @@ PRESET_FIELDS = {
     "bpm_min": 68,
     "bpm_max": 76,
     "energy": 0.3,
+    "rhyme_scheme": None,
+    "syllables_min": None,
+    "syllables_max": None,
     "style_prompt": "sung ballad, warm vocal",
     "negative_style_prompt": None,
     "sound_scene": None,

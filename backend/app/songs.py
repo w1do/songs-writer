@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import require_session
 from app.database import SessionLocal, get_db
-from app.models import Preset, Song
+from app.models import Preset, ReferenceFolder, Song
 from app.schemas import (
     SongCreate,
     SongExport,
@@ -71,6 +71,14 @@ def _ensure_preset_exists(db: Session, preset_id: uuid.UUID | None) -> None:
         )
 
 
+def _ensure_reference_folder_exists(db: Session, folder_id: int | None) -> None:
+    if folder_id is not None and db.get(ReferenceFolder, folder_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Папка референсов не найдена",
+        )
+
+
 def run_reference_analysis(song_id: uuid.UUID, audio: bytes, audio_format: str) -> None:
     with SessionLocal() as db:
         song = db.get(Song, song_id)
@@ -116,6 +124,7 @@ def run_reference_analysis(song_id: uuid.UUID, audio: bytes, audio_format: str) 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=SongRead)
 def create_song(body: SongCreate, db: Session = Depends(get_db)):
     _ensure_preset_exists(db, body.preset_id)
+    _ensure_reference_folder_exists(db, body.reference_folder_id)
     song = Song(**body.model_dump())
     db.add(song)
     db.commit()
@@ -180,6 +189,15 @@ def update_song(song_id: uuid.UUID, body: SongUpdate, db: Session = Depends(get_
         )
     if "preset_id" in changes:
         _ensure_preset_exists(db, changes["preset_id"])
+    if "reference_folder_id" in changes:
+        if changes["reference_folder_id"] is None:
+            if song.kind == "draft":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Для черновика песни нужна папка референсов",
+                )
+        else:
+            _ensure_reference_folder_exists(db, changes["reference_folder_id"])
     if "story" in changes and not (changes["story"] or "").strip():
         changes["story"] = None
     for field, value in changes.items():

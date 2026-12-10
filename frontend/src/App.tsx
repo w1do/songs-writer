@@ -1,15 +1,25 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, LogOut, Music2, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import {
+  ChevronRight,
+  FolderOpen,
+  LogOut,
+  Music2,
+  ScrollText,
+  SlidersHorizontal,
+  type LucideIcon,
+} from 'lucide-react'
 import { ApiError, authApi, presetsApi, setUnauthorizedHandler, songsApi } from '@/api'
 import { LoginForm } from '@/components/LoginForm'
 import { PresetManager } from '@/components/PresetManager'
+import { ReferencesManager } from '@/components/ReferencesManager'
+import { RulesManager } from '@/components/RulesManager'
 import { SongList } from '@/components/SongList'
 import { SongWorkspace } from '@/components/SongWorkspace'
 import { Button } from '@/components/ui/button'
 import type { Preset, Song } from '@/types'
 
 type SessionState = 'checking' | 'anonymous' | 'authenticated' | 'error'
-type View = 'songs' | 'song' | 'presets'
+type View = 'songs' | 'song' | 'presets' | 'references' | 'rules'
 
 interface Route {
   view: View
@@ -24,6 +34,12 @@ function parseHash(hash: string): Route {
   }
   if (path === '/presets') {
     return { view: 'presets', songId: null }
+  }
+  if (path === '/references') {
+    return { view: 'references', songId: null }
+  }
+  if (path === '/rules') {
+    return { view: 'rules', songId: null }
   }
   return { view: 'songs', songId: null }
 }
@@ -143,6 +159,8 @@ function App() {
   const navItems: { label: string; hash: string; active: boolean; icon: LucideIcon }[] = [
     { label: 'Песни', hash: '#/songs', active: view === 'songs' || view === 'song', icon: Music2 },
     { label: 'Пресеты', hash: '#/presets', active: view === 'presets', icon: SlidersHorizontal },
+    { label: 'Референсы', hash: '#/references', active: view === 'references', icon: FolderOpen },
+    { label: 'Правила', hash: '#/rules', active: view === 'rules', icon: ScrollText },
   ]
 
   const crumbs: { label: string; hash?: string }[] = [{ label: 'Главная', hash: '#/songs' }]
@@ -150,6 +168,10 @@ function App() {
     crumbs.push({ label: 'Песни' })
   } else if (view === 'presets') {
     crumbs.push({ label: 'Пресеты' })
+  } else if (view === 'references') {
+    crumbs.push({ label: 'Референсы' })
+  } else if (view === 'rules') {
+    crumbs.push({ label: 'Правила' })
   } else {
     crumbs.push({ label: 'Песни', hash: '#/songs' }, { label: song?.title || 'Песня' })
   }
@@ -219,6 +241,8 @@ function App() {
             <p className="text-sm text-muted-foreground">Загрузка песни...</p>
           ))}
         {view === 'presets' && <PresetManager presets={presets} onChange={refreshPresets} />}
+        {view === 'references' && <ReferencesManager />}
+        {view === 'rules' && <RulesManager />}
       </main>
     </div>
   )

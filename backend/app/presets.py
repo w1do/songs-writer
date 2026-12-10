@@ -13,6 +13,8 @@ from app.schemas import (
     PresetRead,
     PresetUpdate,
     check_bpm_range,
+    check_syllables_pair,
+    check_syllables_range,
 )
 from app.services.ai import (
     PRESET_GENERATE_SYSTEM_PROMPT,
@@ -76,10 +78,14 @@ def update_preset(
 ):
     preset = _get_preset(db, preset_id)
     changes = body.model_dump(exclude_unset=True)
-    bpm_min = changes["bpm_min"] if "bpm_min" in changes else preset.bpm_min
-    bpm_max = changes["bpm_max"] if "bpm_max" in changes else preset.bpm_max
+    bpm_min = changes.get("bpm_min", preset.bpm_min)
+    bpm_max = changes.get("bpm_max", preset.bpm_max)
+    syllables_min = changes.get("syllables_min", preset.syllables_min)
+    syllables_max = changes.get("syllables_max", preset.syllables_max)
     try:
         check_bpm_range(bpm_min, bpm_max)
+        check_syllables_pair(syllables_min, syllables_max)
+        check_syllables_range(syllables_min, syllables_max)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     for field, value in changes.items():

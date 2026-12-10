@@ -10,17 +10,19 @@ AI Song Builder — веб-приложение для совместного н
 
 - Frontend: React, TypeScript, Vite, TailwindCSS, shadcn/ui. Frontend отвечает за интерфейс, редактор, sidebar, взаимодействие с AI, autosave, copy/export.
 - Backend: Python, FastAPI, SQLAlchemy, PostgreSQL. Backend отвечает за auth, CRUD песен, autosave, AI-запросы, сборку контекста песни, валидацию ответов AI, подготовку экспорта.
-- Инфраструктура: Docker Compose (frontend, backend, postgres), данные PostgreSQL в Docker volume.
+- Инфраструктура: Docker Compose (frontend, backend, postgres, qdrant), данные PostgreSQL в Docker volume, индекс референсов в volume `qdrant_data`.
 
 Запрещено без явного согласования: Redis, Celery, RabbitMQ, Kafka, microservices, векторные БД, LangChain, сложная agent-архитектура, CQRS, DDD.
+
+Исключение по задаче #54 (по запросу пользователя): разрешён Qdrant — и только для смыслового поиска по референсным текстам; других векторных БД не добавлять.
 
 ## Правила работы с кодом
 
 - Backend маленький и понятный. Не создавай архитектуру ради архитектуры. Файл разделяй только когда он действительно большой.
-- Модель данных — только таблицы `songs` и `messages`. Не добавляй таблицы sections, lines, words, hooks, effects, styles, genres без необходимости.
+- Модель данных — только таблицы `songs` и `messages`. Исключение по задаче #54: `presets`, `reference_folders`, `reference_texts`, `rules` и поле `songs.reference_folder_id`. Не добавляй таблицы sections, lines, words, hooks, effects, styles, genres без необходимости.
 - Контекст песни (тема, жанр, BPM, emotion, структура, уже написанный текст) передаётся AI автоматически. Пользователь не должен повторять описание трека.
 - AI не оптимизирует текст только ради рифмы. Приоритет: смысл → эмоция → естественность языка → ритм → рифма.
-- Жанровые правила (rap, pop, R&B, rock и т.д.) — это контекст, а не захардкоженные ограничения. Не делай логику завязанной на рэп.
+- Жанровые правила (rap, pop, R&B, rock и т.д.) — это контекст, а не захардкоженные ограничения. Не делай логику завязанной на рэп: стартовый набор правил — редактируемые рекомендации, рэп-специфика живёт в данных (правилах и референсах), а не в коде.
 - Vocal- и performance-подсказки (`[DOUBLE]`, `[ADLIB]`, `[ECHO]` и т.д.) — только рекомендации. Не реализуй обработку звука.
 
 ## Качество текстов, которые генерирует AI
@@ -29,7 +31,7 @@ AI Song Builder — веб-приложение для совместного н
 
 ## Секреты и окружение
 
-- Переменные окружения: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SESSION_SECRET`, ключ AI-провайдера.
+- Переменные окружения: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SESSION_SECRET`, ключ AI-провайдера, `QDRANT_API_KEY`, `EMBEDDING_API_KEY`, `AI_EMBEDDING_MODEL`.
 - Значения не коммитить, не печатать в логах и выводе. В репозитории только `.env.example`.
 - Регистрации нет, приложение приватное.
 
@@ -37,7 +39,7 @@ AI Song Builder — веб-приложение для совместного н
 
 - Backend: линтер и тесты, которые есть в проекте.
 - Frontend: сборка и линтер.
-- Docker: `docker compose up -d --build` поднимает все три сервиса.
+- Docker: `docker compose up -d --build` поднимает frontend, backend, postgres и qdrant.
 - Не отключай и не ослабляй падающие тесты.
 
 ## Общение

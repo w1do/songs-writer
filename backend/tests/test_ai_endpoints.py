@@ -1,5 +1,6 @@
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -9,9 +10,12 @@ from sqlalchemy import text
 from app import ai, auth
 from app.ai import router as ai_router
 from app.config import settings
-from app.database import Base, engine
-from app.models import Message
+from app.database import Base, SessionLocal, engine
+from app.models import Message, ReferenceText
+from app.references import router as references_router
+from app.services import reference_index
 from app.services.ai import PRESET_CONTEXT_FIELDS, AIServiceError
+from app.services.reference_index import ReferenceChunk
 from app.songs import router as songs_router
 
 VALID_ANALYSIS = {
@@ -23,12 +27,25 @@ VALID_ANALYSIS = {
     "structure": ["VERSE", "CHORUS", "VERSE", "CHORUS"],
 }
 
+REFERENCE_FRAGMENT = ReferenceChunk(
+    reference_id=1,
+    folder_id=1,
+    title="RAP reference",
+    chunk_index=0,
+    text="ночной город и мокрый асфальт под фонарями",
+    score=0.9,
+)
+
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(settings, "admin_email", "admin@example.com")
     monkeypatch.setattr(settings, "admin_password", "correct-password")
     monkeypatch.setattr(settings, "session_secret", "test-secret")
+    # Поиск находит фрагмент: ответы не содержат уведомление об отсутствии фрагментов.
+    monkeypatch.setattr(
+        reference_index, "search", lambda *args, **kwargs: [REFERENCE_FRAGMENT]
+    )
 
     Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
@@ -41,11 +58,23 @@ def client(monkeypatch):
         connection.execute(
             text("ALTER TABLE songs ADD COLUMN IF NOT EXISTS analysis_status VARCHAR(20)")
         )
-        connection.execute(text("TRUNCATE songs, messages, presets CASCADE"))
+        connection.execute(
+            text(
+                "ALTER TABLE songs ADD COLUMN IF NOT EXISTS reference_folder_id "
+                "INTEGER REFERENCES reference_folders(id) ON DELETE SET NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "TRUNCATE songs, messages, presets, reference_folders, "
+                "reference_texts CASCADE"
+            )
+        )
 
     app = FastAPI()
     app.include_router(auth.router)
     app.include_router(songs_router)
+    app.include_router(references_router)
     app.include_router(ai_router)
     test_client = TestClient(app)
     response = test_client.post(
@@ -56,8 +85,29 @@ def client(monkeypatch):
     return test_client
 
 
-def create_song(client):
-    response = client.post("/songs", json={"idea": "rainy city at night"})
+def create_song(client, **overrides):
+    folder = client.post(
+        "/reference-folders", json={"name": f"RAP {uuid.uuid4().hex[:8]}"}
+    )
+    assert folder.status_code == 201
+    folder_id = folder.json()["id"]
+    with SessionLocal() as db:
+        db.add(
+            ReferenceText(
+                folder_id=folder_id,
+                title="RAP reference",
+                text="ночной город и мокрый асфальт под фонарями",
+            )
+        )
+        db.commit()
+    response = client.post(
+        "/songs",
+        json={
+            "idea": "rainy city at night",
+            "reference_folder_id": folder_id,
+            **overrides,
+        },
+    )
     assert response.status_code == 201
     return response.json()
 
@@ -538,7 +588,7 @@ def test_draft_lyrics_adds_preset_as_style_context(client, monkeypatch):
     assert style["bpm_max"] == 104
     assert style["style_prompt"] == "warm synth vocal"
     assert "negative_style_prompt" not in style
-    assert prompt["song"]["emotion"] == "melancholy"
+    assert prompt["song"]["analysis"]["emotion"] == "melancholy"
 
 
 def test_draft_lyrics_without_preset_id_has_no_style_context(client, monkeypatch):
@@ -686,9 +736,7 @@ def test_chat_prompt_contains_story_preset_and_history(client, monkeypatch):
         db.add(preset)
         db.commit()
         preset_id = str(preset.id)
-    song = client.post(
-        "/songs", json={"idea": "rainy city at night", "preset_id": preset_id}
-    ).json()
+    song = create_song(client, preset_id=preset_id)
     client.patch(
         f"/songs/{song['id']}",
         json={"story": "история про ночной город", "lyrics": "[VERSE]\nold"},
@@ -711,6 +759,224 @@ def test_chat_prompt_contains_story_preset_and_history(client, monkeypatch):
     assert prompt["song"]["messages"][-1] == {"role": "assistant", "content": "ок"}
     assert prompt["song"]["messages"][0] == {"role": "user", "content": "первый"}
     assert prompt["message"] == "второй"
+
+
+ALL_SONG_SETTINGS = {
+    "story": "история про ночной город",
+    "lyrics": "[VERSE]\nраньше написанный текст",
+    "analysis": {
+        "theme": "одиночество",
+        "emotion": "меланхолия",
+        "genre": "trap",
+        "bpm": 140,
+        "energy": 0.6,
+        "structure": ["[VERSE]", "[CHORUS]"],
+    },
+    "track_settings": {
+        "style_prompt": "тёплый синт из песни",
+        "performance": "[DOUBLE] на припев",
+        "mix_notes": "широкий реверб",
+    },
+    "generation_settings": {"duration": 180, "seed": 42},
+}
+
+
+def capture_song_context(monkeypatch, content):
+    captured = {}
+
+    def capturing(system_prompt, user_prompt, transport=None):
+        captured["user"] = user_prompt
+        return content
+
+    monkeypatch.setattr(ai, "request_completion", capturing)
+    return captured
+
+
+def create_full_preset():
+    return create_reference_preset(
+        name="Night trap",
+        genre="trap",
+        bpm_min=130,
+        bpm_max=150,
+        energy=0.8,
+        style_prompt="тёплый синт",
+        negative_style_prompt="без крика",
+        sound_scene="ночная улица после дождя",
+        hooks_prompt="короткий хук",
+        effects_prompt="эхо на припев",
+        chorus_vocal_style="двойной вокал",
+        description="мрачный трап про город",
+    )
+
+
+FULL_PRESET_CONTEXT = {
+    "name": "Night trap",
+    "genre": "trap",
+    "bpm_min": 130,
+    "bpm_max": 150,
+    "energy": 0.8,
+    "style_prompt": "тёплый синт",
+    "negative_style_prompt": "без крика",
+    "sound_scene": "ночная улица после дождя",
+    "hooks_prompt": "короткий хук",
+    "effects_prompt": "эхо на припев",
+    "chorus_vocal_style": "двойной вокал",
+    "description": "мрачный трап про город",
+}
+
+
+def test_chat_prompt_contains_all_song_settings(client, monkeypatch):
+    song = create_song(client, preset_id=create_full_preset())
+    patched = client.patch(f"/songs/{song['id']}", json=ALL_SONG_SETTINGS)
+    assert patched.status_code == 200
+    captured = capture_song_context(
+        monkeypatch, json.dumps({"reply": "ок", "lyrics": None})
+    )
+
+    response = client.post(f"/songs/{song['id']}/chat", json={"message": "что дальше"})
+
+    assert response.status_code == 200
+    song_context = json.loads(captured["user"])["song"]
+    assert song_context["story"] == ALL_SONG_SETTINGS["story"]
+    assert song_context["lyrics"] == ALL_SONG_SETTINGS["lyrics"]
+    assert song_context["analysis"] == ALL_SONG_SETTINGS["analysis"]
+    assert song_context["track_settings"] == ALL_SONG_SETTINGS["track_settings"]
+    assert (
+        song_context["generation_settings"] == ALL_SONG_SETTINGS["generation_settings"]
+    )
+    assert song_context["preset"] == FULL_PRESET_CONTEXT
+
+
+def test_generation_prompt_contains_all_song_settings(client, monkeypatch):
+    song = create_song(client, preset_id=create_full_preset())
+    assert client.patch(f"/songs/{song['id']}", json=ALL_SONG_SETTINGS).status_code == 200
+    captured = capture_song_context(monkeypatch, json.dumps({"variants": ["хук"]}))
+
+    response = client.post(f"/songs/{song['id']}/create-hook")
+
+    assert response.status_code == 200
+    song_context = json.loads(captured["user"])["song"]
+    assert song_context["story"] == ALL_SONG_SETTINGS["story"]
+    assert song_context["analysis"] == ALL_SONG_SETTINGS["analysis"]
+    assert song_context["track_settings"] == ALL_SONG_SETTINGS["track_settings"]
+    assert (
+        song_context["generation_settings"] == ALL_SONG_SETTINGS["generation_settings"]
+    )
+    assert song_context["preset"] == FULL_PRESET_CONTEXT
+    assert "messages" not in song_context
+
+
+def test_chat_history_skips_service_records_of_other_ai_actions(client, monkeypatch):
+    song = create_song(client)
+    with SessionLocal() as db:
+        db.add_all(
+            [
+                Message(
+                    song_id=uuid.UUID(song["id"]),
+                    role="user",
+                    content="analyze-idea",
+                    message_metadata={"action": "analyze-idea"},
+                ),
+                Message(
+                    song_id=uuid.UUID(song["id"]),
+                    role="assistant",
+                    content=json.dumps(VALID_ANALYSIS),
+                    message_metadata={"action": "analyze-idea"},
+                ),
+                Message(
+                    song_id=uuid.UUID(song["id"]),
+                    role="error",
+                    content="AI provider timed out",
+                    message_metadata={"action": "analyze-idea"},
+                ),
+            ]
+        )
+        db.commit()
+    captured = capture_song_context(
+        monkeypatch, json.dumps({"reply": "ок", "lyrics": None})
+    )
+
+    client.post(f"/songs/{song['id']}/chat", json={"message": "первый"})
+    client.post(f"/songs/{song['id']}/chat", json={"message": "второй"})
+
+    messages = json.loads(captured["user"])["song"]["messages"]
+    assert messages == [
+        {"role": "user", "content": "первый"},
+        {"role": "assistant", "content": "ок"},
+    ]
+
+
+CHAT_STARTED_AT = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def chat_message(song_id, role, content, action, offset_seconds):
+    return Message(
+        song_id=uuid.UUID(song_id),
+        role=role,
+        content=content,
+        message_metadata={"action": action},
+        created_at=CHAT_STARTED_AT + timedelta(seconds=offset_seconds),
+    )
+
+
+def test_list_messages_returns_only_chat_records(client):
+    song = create_song(client)
+    with SessionLocal() as db:
+        db.add_all(
+            [
+                chat_message(song["id"], "assistant", "Усилил припев", "chat", 2),
+                chat_message(song["id"], "user", "analyze-idea", "analyze-idea", 1),
+                chat_message(
+                    song["id"],
+                    "assistant",
+                    json.dumps(VALID_ANALYSIS),
+                    "analyze-idea",
+                    3,
+                ),
+                chat_message(song["id"], "user", "draft-lyrics", "draft-lyrics", 4),
+                chat_message(song["id"], "error", "AI provider timed out", "chat", 5),
+                chat_message(song["id"], "user", "усиль припев", "chat", 0),
+            ]
+        )
+        db.commit()
+
+    response = client.get(f"/songs/{song['id']}/messages")
+
+    assert response.status_code == 200
+    assert [(m["role"], m["content"]) for m in response.json()] == [
+        ("user", "усиль припев"),
+        ("assistant", "Усилил припев"),
+    ]
+
+
+def test_list_messages_skips_records_of_other_ai_actions(client, monkeypatch):
+    song = create_song(client)
+    monkeypatch.setattr(
+        ai, "request_completion", fake_completion(json.dumps(VALID_ANALYSIS))
+    )
+    assert client.post(f"/songs/{song['id']}/analyze-idea").status_code == 200
+    replies = iter(
+        [
+            json.dumps({"reply": "первый ответ", "lyrics": None}),
+            json.dumps({"reply": "второй ответ", "lyrics": None}),
+        ]
+    )
+    monkeypatch.setattr(
+        ai, "request_completion", lambda s, u, transport=None: next(replies)
+    )
+
+    client.post(f"/songs/{song['id']}/chat", json={"message": "первый"})
+    client.post(f"/songs/{song['id']}/chat", json={"message": "второй"})
+
+    body = client.get(f"/songs/{song['id']}/messages").json()
+
+    assert len(body) == 4
+    assert {(m["role"], m["content"]) for m in body} == {
+        ("user", "первый"),
+        ("assistant", "первый ответ"),
+        ("user", "второй"),
+        ("assistant", "второй ответ"),
+    }
 
 
 def test_chat_missing_song_returns_404(client):
@@ -774,3 +1040,72 @@ def test_chat_invalid_json_twice_returns_502_and_keeps_lyrics(client, monkeypatc
 
     assert response.status_code == 502
     assert client.get(f"/songs/{song['id']}").json()["lyrics"] == "[VERSE]\nkeep"
+
+
+TAUTOLOGY_VARIANT = (
+    "ночь пришла в наш тихий двор\n"
+    "тишина, и снова ночь внутри\n"
+    "смотри, уже ночь за окном"
+)
+
+
+def test_quality_issues_trigger_retry_and_return_warnings(client, monkeypatch):
+    song = create_song(client)
+    result = {"variants": [TAUTOLOGY_VARIANT], "note": None}
+    calls = capture_completion(monkeypatch, json.dumps(result))
+
+    response = client.post(
+        f"/songs/{song['id']}/continue-section",
+        json={"section": "[VERSE]\nфонари и асфальт"},
+    )
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert "недочёты по тексту" in calls[1]
+    body = response.json()
+    assert [issue["code"] for issue in body["quality_warnings"]] == ["tautology"]
+    assert body["quality_warnings"][0]["lines"] == [1, 2, 3]
+    assert "reference_warnings" not in body
+
+
+def test_chat_quality_issues_trigger_retry_and_warning(client, monkeypatch):
+    song = create_song(client)
+    reply = {
+        "reply": "переписал",
+        "lyrics": "[VERSE]\nпустая ночная дорога\nшаги считают эти дороги",
+    }
+    calls = capture_completion(monkeypatch, json.dumps(reply))
+
+    response = client.post(f"/songs/{song['id']}/chat", json={"message": "поправь"})
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert "недочёты по тексту" in calls[1]
+    assert [issue["code"] for issue in response.json()["quality_warnings"]] == [
+        "self_rhyme"
+    ]
+
+
+def test_preset_rhyme_settings_drive_quality_warnings(client, monkeypatch):
+    preset_id = create_reference_preset(
+        rhyme_scheme="AABB", syllables_min=9, syllables_max=10
+    )
+    song = create_song(client, preset_id=preset_id)
+    variant = "в окне горел холодный свет\nа на стене висела тишина"
+    capture_completion(monkeypatch, json.dumps({"variants": [variant], "note": None}))
+
+    response = client.post(
+        f"/songs/{song['id']}/continue-section",
+        json={"section": "[VERSE]\nфонари и асфальт"},
+    )
+
+    assert response.status_code == 200
+    assert [issue["code"] for issue in response.json()["quality_warnings"]] == [
+        "rhyme_scheme_mismatch",
+        "syllable_out_of_range",
+    ]
+
+
+def test_quality_note_mentions_preset_rhyme_settings():
+    assert "rhyme_scheme" in ai.QUALITY_NOTE
+    assert "syllables_min" in ai.QUALITY_NOTE

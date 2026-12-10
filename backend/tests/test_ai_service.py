@@ -5,13 +5,14 @@ import httpx
 import pytest
 
 from app.config import settings
-from app.models import Preset, Song
+from app.models import Message, Preset, Song
 from app.schemas import PresetCreate, ReferenceAnalysis
 from app.services.ai import (
     AIServiceError,
     ReferenceAnalysisInvalidJSONError,
     ReferenceAnalysisValidationError,
     analyze_reference_audio,
+    build_chat_context,
     build_song_context,
     parse_structured,
     request_completion,
@@ -120,30 +121,49 @@ def test_build_song_context_with_partial_data_omits_empty_fields():
 
 def test_build_song_context_with_full_data_and_no_preset():
     song = Song(
+        story="night drive through the city",
         idea="rainy city at night",
         title="Night",
         lyrics="[VERSE]\nrain on the glass",
-        analysis={"genre": "synth-pop", "emotion": "melancholy", "bpm": 96},
+        analysis={
+            "theme": "loneliness",
+            "emotion": "melancholy",
+            "genre": "synth-pop",
+            "bpm": 96,
+            "energy": 0.4,
+            "structure": ["[VERSE]", "[CHORUS]"],
+        },
         track_settings={
             "style_prompt": "dark piano",
             "negative_style_prompt": "no distortion",
             "performance": "[DOUBLE] on chorus",
+            "mix_notes": "wide reverb on vocals",
         },
-        generation_settings={"bpm": 120},
+        generation_settings={"bpm": 120, "duration": 180},
     )
 
     context = build_song_context(song)
 
     assert context == {
+        "story": "night drive through the city",
         "idea": "rainy city at night",
         "title": "Night",
-        "genre": "synth-pop",
-        "bpm": 96,
-        "emotion": "melancholy",
+        "analysis": {
+            "theme": "loneliness",
+            "emotion": "melancholy",
+            "genre": "synth-pop",
+            "bpm": 96,
+            "energy": 0.4,
+            "structure": ["[VERSE]", "[CHORUS]"],
+        },
         "lyrics": "[VERSE]\nrain on the glass",
-        "style_prompt": "dark piano",
-        "negative_style_prompt": "no distortion",
-        "performance": "[DOUBLE] on chorus",
+        "generation_settings": {"bpm": 120, "duration": 180},
+        "track_settings": {
+            "style_prompt": "dark piano",
+            "negative_style_prompt": "no distortion",
+            "performance": "[DOUBLE] on chorus",
+            "mix_notes": "wide reverb on vocals",
+        },
     }
     assert "preset" not in context
 
@@ -157,10 +177,24 @@ def test_build_song_context_uses_generation_bpm_when_analysis_has_none():
 
     context = build_song_context(song)
 
-    assert context["bpm"] == 110
+    assert context["analysis"] == {"genre": "pop", "bpm": 110}
+    assert context["generation_settings"] == {"bpm": 110}
 
 
-def test_build_song_context_with_preset_adds_only_filled_preset_fields():
+def test_build_song_context_keeps_analysis_bpm_over_generation_bpm():
+    song = Song(
+        idea="idea",
+        analysis={"bpm": 96},
+        generation_settings={"bpm": 120},
+    )
+
+    context = build_song_context(song)
+
+    assert context["analysis"]["bpm"] == 96
+    assert context["generation_settings"]["bpm"] == 120
+
+
+def test_build_song_context_with_preset_adds_all_filled_preset_fields():
     song = Song(idea="idea", analysis={"genre": "pop"})
     preset = Preset(
         name="Pop",
@@ -169,24 +203,29 @@ def test_build_song_context_with_preset_adds_only_filled_preset_fields():
         bpm_max=120,
         energy=0.7,
         style_prompt="bright pop",
-        negative_style_prompt=None,
-        sound_scene="",
+        negative_style_prompt="no growl",
+        sound_scene="sunny street",
         hooks_prompt="short catchy hook",
-        effects_prompt=None,
+        effects_prompt="wide chorus",
         chorus_vocal_style="layered harmonies",
+        description="warm radio pop",
     )
 
     context = build_song_context(song, preset)
 
-    assert context["genre"] == "pop"
     assert context["preset"] == {
+        "name": "Pop",
         "genre": "pop",
         "bpm_min": 100,
         "bpm_max": 120,
         "energy": 0.7,
         "style_prompt": "bright pop",
+        "negative_style_prompt": "no growl",
+        "sound_scene": "sunny street",
         "hooks_prompt": "short catchy hook",
+        "effects_prompt": "wide chorus",
         "chorus_vocal_style": "layered harmonies",
+        "description": "warm radio pop",
     }
 
 
@@ -196,7 +235,63 @@ def test_build_song_context_with_preset_and_partial_song_data():
 
     context = build_song_context(song, preset)
 
-    assert context == {"idea": "idea", "preset": {"genre": "rock"}}
+    assert context == {
+        "idea": "idea",
+        "preset": {"name": "Rock", "genre": "rock"},
+    }
+
+
+def test_build_chat_context_has_same_song_fields_as_generation_context():
+    song = Song(
+        story="история",
+        idea="идея",
+        title="Title",
+        lyrics="[VERSE]\nтекст",
+        analysis={"theme": "тема", "genre": "trap", "bpm": 140, "energy": 0.8},
+        track_settings={"style_prompt": "тёплый синт", "mix_notes": "wide"},
+        generation_settings={"duration": 180},
+    )
+    preset = Preset(name="Trap", genre="trap", description="ночной трап")
+
+    chat_context = build_chat_context(song, preset, [])
+
+    assert chat_context == build_song_context(song, preset)
+    assert "messages" not in chat_context
+
+
+def test_build_chat_context_adds_history_on_top_of_song_context():
+    song = Song(
+        story="история",
+        idea="идея",
+        title="Title",
+        lyrics="[VERSE]\nтекст",
+        analysis={"theme": "тема", "genre": "trap", "bpm": 140},
+        track_settings={"style_prompt": "тёплый синт"},
+        generation_settings={"duration": 180},
+    )
+    preset = Preset(name="Trap", genre="trap", sound_scene="ночная улица")
+    history = [
+        Message(role="user", content="сделай припев ярче"),
+        Message(role="assistant", content="готово"),
+    ]
+
+    context = build_chat_context(song, preset, history)
+
+    assert context["messages"] == [
+        {"role": "user", "content": "сделай припев ярче"},
+        {"role": "assistant", "content": "готово"},
+    ]
+    assert context["story"] == "история"
+    assert context["title"] == "Title"
+    assert context["lyrics"] == "[VERSE]\nтекст"
+    assert context["analysis"] == {"theme": "тема", "genre": "trap", "bpm": 140}
+    assert context["track_settings"] == {"style_prompt": "тёплый синт"}
+    assert context["generation_settings"] == {"duration": 180}
+    assert context["preset"] == {
+        "name": "Trap",
+        "genre": "trap",
+        "sound_scene": "ночная улица",
+    }
 
 
 ANALYSIS_FIELDS = {
@@ -322,3 +417,20 @@ def test_analyze_reference_audio_rejects_unsupported_format_without_request(
 
     with pytest.raises(AIServiceError, match="not supported"):
         analyze_reference_audio(b"audio", "ogg", transport=httpx.MockTransport(handler))
+
+
+def test_build_song_context_with_preset_rhyme_settings():
+    song = Song(idea="idea")
+    preset = Preset(
+        name="Rap",
+        genre="rap",
+        rhyme_scheme="AABB",
+        syllables_min=8,
+        syllables_max=12,
+    )
+
+    context = build_song_context(song, preset)
+
+    assert context["preset"]["rhyme_scheme"] == "AABB"
+    assert context["preset"]["syllables_min"] == 8
+    assert context["preset"]["syllables_max"] == 12

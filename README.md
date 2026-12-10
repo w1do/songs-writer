@@ -13,15 +13,60 @@ AI Song Builder помогает музыканту превратить мыс�
 - Генерация хука и припева, предложения по структуре, flow и исполнению.
 - Finish Song: финальный анализ с замечаниями. Решение о применении остаётся за пользователем.
 - Prepare Track: текст, стилевой промпт, negative style, performance и настройки генерации.
+- Референсы: папки с текстами, которые задают стиль, рифму и звучание; смысловой поиск по ним при генерации.
+- Правила: редактируемый набор рекомендаций по глаголам, словам, рифме, длине строк, структуре и стилю, общий для всех песен.
 
 Жанры (Rap, Hip-Hop, Pop, R&B, Trap, Rock, Indie, Electronic и др.) используются как музыкальный контекст, а не как жёсткие ограничения.
+
+## Референсы и правила
+
+Два источника контекста для генерации: библиотека референсных текстов и глобальные правила стихосложения. Оба подмешиваются в промпт автоматически, песня без папки референсов не генерируется.
+
+### Референсы
+
+Раздел «Референсы» — папки с текстами, на которые ИИ ориентируется по стилю, рифме и звучанию. Тексты в папке не ограничены по числу. У каждого текста есть название или подпись, исходный способ загрузки и нормализованный plain text.
+
+Три способа загрузки:
+
+- вставка скопированного текста — название необязательно, без него берётся первая непустая строка (до 60 знаков);
+- файлы `txt`, `md`, `docx`, `pdf`, `rtf` — можно загрузить несколько за раз, название по умолчанию — имя файла без расширения;
+- подпись или название — задаётся при вставке либо для одного файла; для пакета файлов подпись не принимается (422).
+
+Лимиты: файл не больше 5 МБ, текст не длиннее 200 000 символов. Неподдерживаемый формат, пустой или повреждённый файл возвращает ошибку по конкретному файлу, остальные файлы пакета сохраняются.
+
+Индексация: при сохранении текст режется на чанки примерно по 700 символов — по куплетам, длинный куплет по строкам с перекрытием в одну строку; для чанков считаются эмбеддинги, точки пишутся в Qdrant. При генерации выполняется смысловой поиск только по папке песни, число фрагментов задаёт `REFERENCE_SEARCH_TOP_K` (по умолчанию 5).
+
+Запрос для поиска собирается из названия, идеи, истории и жанра песни, последних 8 строк уже написанного текста и текущей просьбы пользователя, всего до 500 знаков. Найденные фрагменты в интерфейсе не показываются: они попадают в промпт отдельным блоком (до 3000 знаков) как ориентир по манере, с запретом копировать и пересказывать строки. Блок правил — до 6000 знаков.
+
+Если поиск не нашёл подходящих фрагментов, генерация идёт по правилам, а в ответе приходит `reference_notice` — заметка под ответом ассистента. В базу ни заметка, ни `reference_warnings` не пишутся: в истории сообщений остаётся только текст ответа.
+
+Статусы папки и текста: «Индекс не собран» (`idle`), «Ожидает индексации» (`pending`), «Индексация...» (`indexing`), «Индексировано» (`indexed`), «Ошибка индексации» (`error`).
+
+Переиндексация:
+
+- ручное редактирование текста переиндексируется сразу, синхронно;
+- переименование текста индекс не трогает;
+- кнопка «Обновить» у папки переиндексирует все её тексты и чистит устаревшие фрагменты — в фоне через BackgroundTasks, без очередей.
+
+Поведение без папки: папка референсов обязательна при создании песни. Если песня без папки или в папке нет ни одного текста, текстовые AI-эндпоинты (`chat`, `analyze-idea`, `line-action`, `continue-section`, `create-hook`, `create-chorus`, `draft-lyrics`, `structure-suggestion`, `finish-song`) отвечают 409 с кодом `reference_folder_required` или `reference_folder_empty`, интерфейс показывает окно с просьбой загрузить референсные тексты. `prepare-track` работает без папки: он готовит стилевой промпт, а не текст. Недоступный Qdrant или сервис эмбеддингов даёт 503 с кодом `reference_unavailable` ещё до запроса к AI.
+
+Пост-проверка копирования: строки ответа сравниваются со строками найденных фрагментов после нормализации (нижний регистр, ё→е, без пунктуации и пометок вида `[Припев]`), порог сходства 0.88 и минимум 5 слов в строке. Проверяются варианты текста в ответах и текст из чата. При совпадении делается одна повторная попытка с указанием переписать конкретные строки; если совпадения остались, они возвращаются в поле `reference_warnings`.
+
+### Правила
+
+Раздел «Правила» — редактируемый набор рекомендаций, который применяется ко всем песням. Категории: «Запрещённые и лишние глаголы», «Запрещённые и лишние слова», «Рифма», «Длина строк», «Структура куплета и припева», «Стиль».
+
+Стартовый набор сеется миграцией `0003_reference_library` идемпотентно: у каждого правила есть источник вида «Википедия: …». Правила редактируются на месте, включаются и выключаются, добавляются и удаляются; выключенные в промпт не попадают. Версионирования нет — удалённое правило миграция не возвращает. Рэп-специфика живёт в данных (правилах и референсах), а не в коде: стартовый набор — рекомендации, а не жёсткие ограничения.
 
 ## Стек
 
 - Frontend: React, TypeScript, Vite, TailwindCSS, shadcn/ui
 - Backend: FastAPI, SQLAlchemy, Pydantic
 - База данных: PostgreSQL
-- Запуск: Docker Compose (frontend, backend, postgres)
+- Векторный индекс референсов: Qdrant
+- Запуск: Docker Compose (frontend, backend, postgres, qdrant)
+
+Qdrant используется только для смыслового поиска по референсным текстам — это явное исключение из общего запрета на векторные БД (задача #54).
 
 Схема взаимодействия:
 
@@ -29,10 +74,10 @@ AI Song Builder помогает музыканту превратить мыс�
 React (frontend)
    ↓
 FastAPI (backend)
+   ↓            ↘
+PostgreSQL      Qdrant (индекс референсов)
    ↓
-PostgreSQL
-        ↓
-   AI-провайдер
+AI-провайдер
 ```
 
 ## Структура проекта
@@ -49,16 +94,27 @@ text-writer/
 │   │   ├── main.py      # точка входа FastAPI, роутеры
 │   │   ├── config.py    # настройки из окружения
 │   │   ├── database.py  # подключение SQLAlchemy к PostgreSQL
-│   │   ├── models.py    # таблицы songs и messages
+│   │   ├── models.py    # таблицы: songs, messages, presets, reference_folders, reference_texts, rules
 │   │   ├── schemas.py   # Pydantic-схемы
 │   │   ├── auth.py      # вход по ADMIN_EMAIL / ADMIN_PASSWORD
 │   │   ├── songs.py     # CRUD песен и autosave
+│   │   ├── presets.py   # пресеты жанра
+│   │   ├── references.py # папки референсов, тексты, переиндексация
+│   │   ├── rules.py     # правила генерации
 │   │   ├── ai.py        # эндпоинты AI-запросов
-│   │   └── services/ai.py
+│   │   └── services/
+│   │       ├── ai.py            # вызовы AI-провайдера, сборка контекста песни
+│   │       ├── reference_context.py # правила и фрагменты референсов в промпте
+│   │       ├── parsing.py       # txt/md/docx/pdf/rtf в plain text
+│   │       ├── chunking.py      # разбиение на чанки
+│   │       ├── embeddings.py    # эмбеддинги: api или hash
+│   │       ├── reference_index.py # индекс и поиск в Qdrant
+│   │       └── similarity.py    # поиск скопированных строк
+│   ├── alembic/versions/        # миграции, стартовый набор правил
 │   ├── requirements.txt
 │   └── Dockerfile
 └── frontend/
-    ├── src/             # components, pages, api, hooks, types
+    ├── src/             # components, api, hooks, lib, types
     ├── package.json
     └── Dockerfile
 ```
@@ -85,8 +141,22 @@ cp .env.example .env
 - `SESSION_SECRET` — секрет для подписи сессий
 - `COOKIE_SECURE` — передавать ли cookie только по HTTPS
 - `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` — настройки AI-провайдера
+- `AI_AUDIO_MODEL` — модель для разбора аудио-референсов (по умолчанию `google/gemini-2.5-flash`)
+- `AI_EMBEDDING_MODEL` — модель эмбеддингов (по умолчанию `text-embedding-3-small`)
+- `EMBEDDING_PROVIDER` — `api` или `hash`
+- `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` — адрес и ключ сервиса эмбеддингов; если пусто, берутся `AI_BASE_URL` и `AI_API_KEY`
+- `QDRANT_URL`, `QDRANT_API_KEY` — адрес и ключ Qdrant
+- `QDRANT_COLLECTION` — коллекция чанков референсов (по умолчанию `reference_texts`)
+- `REFERENCE_SEARCH_TOP_K` — сколько фрагментов референсов подмешивать в промпт (по умолчанию 5)
 
 Файл `.env` не коммитится в репозиторий.
+
+Провайдер эмбеддингов:
+
+- `api` — запрос к OpenAI-совместимому `/embeddings` по адресу `EMBEDDING_BASE_URL` либо `AI_BASE_URL`;
+- `hash` — локальный детерминированный эмбеддер: близость считается по общим словам и символьным n-граммам, семантики нет. Годится только для разработки и тестов, для реального смыслового поиска используйте `api`.
+
+Смена модели эмбеддингов меняет размерность векторов, а коллекция Qdrant создаётся под первую размерность. После смены модели индекс нужно пересоздать: удалить коллекцию `QDRANT_COLLECTION` и нажать «Обновить» у каждой папки в разделе «Референсы». Иначе поиск и индексация возвращают ошибку о несовпадении размерности.
 
 ### Запуск
 
@@ -94,7 +164,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Будут подняты frontend, backend и postgres. Данные PostgreSQL хранятся в Docker volume.
+Будут подняты frontend, backend, postgres и qdrant. Данные PostgreSQL хранятся в Docker volume `pgdata`, индекс референсов — в volume `qdrant_data`. Порты Qdrant наружу не публикуются: backend обращается к нему по `http://qdrant:6333` внутри Compose-сети.
 
 Проверка backend:
 
@@ -119,14 +189,25 @@ curl http://localhost:8000/health
 - `POST /songs/{song_id}/finish-song` — финальный анализ
 - `POST /songs/{song_id}/prepare-track` — подготовка трека
 - `GET /presets`, `POST /presets`, `GET /presets/{preset_id}`, `PATCH /presets/{preset_id}`, `DELETE /presets/{preset_id}` — пресеты
+- `GET /reference-folders`, `POST /reference-folders`, `PATCH /reference-folders/{folder_id}`, `DELETE /reference-folders/{folder_id}` — папки референсов
+- `POST /reference-folders/{folder_id}/reindex` — переиндексация папки в фоне
+- `GET /reference-folders/{folder_id}/texts`, `POST /reference-folders/{folder_id}/texts`, `POST /reference-folders/{folder_id}/texts/upload` — тексты папки: список, вставка, загрузка файлов
+- `GET /reference-texts/{text_id}`, `PATCH /reference-texts/{text_id}`, `DELETE /reference-texts/{text_id}` — чтение, правка и удаление текста
+- `GET /rules`, `GET /rules/categories`, `POST /rules`, `PATCH /rules/{rule_id}`, `DELETE /rules/{rule_id}` — правила генерации
 - `GET /health` — проверка работоспособности
 
 ## Модель данных
 
-Две таблицы:
+Таблицы:
 
-- `songs`: id, title, idea, lyrics, track_settings, analysis, generation_settings, created_at, updated_at
+- `songs`: id, title, idea, story, lyrics, track_settings, analysis, generation_settings, preset_id, reference_folder_id, created_at, updated_at
 - `messages`: id, song_id, role, content, metadata, created_at
+- `presets`: id, name, genre, bpm_min, bpm_max, energy, style_prompt, negative_style_prompt, sound_scene, hooks_prompt, effects_prompt, chorus_vocal_style, description, created_at, updated_at
+- `reference_folders`: id, name, index_status, index_error, indexed_at, created_at, updated_at
+- `reference_texts`: id, folder_id, title, source, filename, text, index_status, index_error, chunks_count, indexed_at, created_at, updated_at
+- `rules`: id, category, title, text, source, is_active, is_default, seed_key, position, created_at, updated_at
+
+Таблицы `presets`, `reference_folders`, `reference_texts`, `rules` и поле `songs.reference_folder_id` — исключение из правила «только songs и messages», разрешённое по задаче #54. Отдельные таблицы для секций, строк, хуков, эффектов, стилей и жанров не создаются.
 
 ## Проверки
 
@@ -138,6 +219,8 @@ curl http://localhost:8000/health
 - Обработка звука не реализуется. Vocal- и performance-подсказки — только текстовые рекомендации.
 - Генерация песни вместо пользователя не предусмотрена.
 - Отдельные таблицы для секций, строк, хуков и жанров не создаются.
+- Векторная база и дополнительные таблицы (`presets`, `reference_folders`, `reference_texts`, `rules`) разрешены только в рамках задачи #54 — новых векторных хранилищ и таблиц без явного запроса не добавляем.
+- Простановка ударений и интеграция RuAccent в эту версию не входят.
 
 ## Документация
 

@@ -339,3 +339,143 @@ def test_generate_preset_rejects_empty_prompt(client):
     response = client.post("/presets/generate", json={"prompt": ""})
 
     assert response.status_code == 422
+
+
+def test_create_preset_with_rhyme_scheme_and_syllables(client):
+    created = create_preset(
+        client, rhyme_scheme="AABB", syllables_min=8, syllables_max=12
+    )
+
+    assert created["rhyme_scheme"] == "AABB"
+    assert created["syllables_min"] == 8
+    assert created["syllables_max"] == 12
+    stored = client.get(f"/presets/{created['id']}").json()
+    assert stored["rhyme_scheme"] == "AABB"
+    assert stored["syllables_min"] == 8
+    assert stored["syllables_max"] == 12
+
+
+def test_create_preset_normalizes_rhyme_scheme_case(client):
+    created = create_preset(client, rhyme_scheme="abab")
+
+    assert created["rhyme_scheme"] == "ABAB"
+
+
+def test_create_preset_without_quality_settings_keeps_nulls(client):
+    response = client.post("/presets", json={"name": "Minimal", "genre": "pop"})
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["rhyme_scheme"] is None
+    assert body["syllables_min"] is None
+    assert body["syllables_max"] is None
+
+
+@pytest.mark.parametrize("scheme", ["AAB", "ABCD", "aabbc", "AA BB"])
+def test_create_preset_with_unknown_rhyme_scheme_returns_422(client, scheme):
+    response = client.post("/presets", json={**PRESET_PAYLOAD, "rhyme_scheme": scheme})
+
+    assert response.status_code == 422
+    assert "Схема рифмовки должна быть одной из" in response.text
+
+
+@pytest.mark.parametrize(
+    ("syllables_min", "syllables_max", "message"),
+    [
+        (0, 12, "больше нуля"),
+        (-2, 12, "больше нуля"),
+        (8, 0, "больше нуля"),
+        (12, 8, "не может быть больше максимума"),
+    ],
+)
+def test_create_preset_with_invalid_syllables_returns_422(
+    client, syllables_min, syllables_max, message
+):
+    response = client.post(
+        "/presets",
+        json={
+            **PRESET_PAYLOAD,
+            "syllables_min": syllables_min,
+            "syllables_max": syllables_max,
+        },
+    )
+
+    assert response.status_code == 422
+    assert message in response.text
+
+
+def test_create_preset_with_single_syllables_bound_returns_422(client):
+    response = client.post(
+        "/presets", json={**PRESET_PAYLOAD, "syllables_min": 8}
+    )
+
+    assert response.status_code == 422
+    assert "оба поля" in response.text
+
+
+def test_update_preset_sets_rhyme_scheme_and_syllables(client):
+    created = create_preset(client)
+
+    response = client.patch(
+        f"/presets/{created['id']}",
+        json={"rhyme_scheme": "abba", "syllables_min": 9, "syllables_max": 11},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rhyme_scheme"] == "ABBA"
+    assert body["syllables_min"] == 9
+    assert body["syllables_max"] == 11
+
+
+def test_update_preset_clears_rhyme_scheme_and_syllables(client):
+    created = create_preset(
+        client, rhyme_scheme="AABB", syllables_min=8, syllables_max=12
+    )
+
+    response = client.patch(
+        f"/presets/{created['id']}",
+        json={"rhyme_scheme": None, "syllables_min": None, "syllables_max": None},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rhyme_scheme"] is None
+    assert body["syllables_min"] is None
+    assert body["syllables_max"] is None
+
+
+def test_update_preset_only_syllables_min_above_stored_max_returns_422(client):
+    created = create_preset(client, syllables_min=8, syllables_max=12)
+
+    response = client.patch(
+        f"/presets/{created['id']}", json={"syllables_min": 14}
+    )
+
+    assert response.status_code == 422
+    stored = client.get(f"/presets/{created['id']}").json()
+    assert stored["syllables_min"] == 8
+
+
+def test_update_preset_single_syllables_bound_without_stored_range_returns_422(
+    client,
+):
+    created = create_preset(client)
+
+    response = client.patch(
+        f"/presets/{created['id']}", json={"syllables_min": 9}
+    )
+
+    assert response.status_code == 422
+    assert "оба поля" in response.text
+
+
+def test_update_preset_with_invalid_rhyme_scheme_returns_422(client):
+    created = create_preset(client)
+
+    response = client.patch(
+        f"/presets/{created['id']}", json={"rhyme_scheme": "ABCD"}
+    )
+
+    assert response.status_code == 422
+    assert "Схема рифмовки должна быть одной из" in response.text

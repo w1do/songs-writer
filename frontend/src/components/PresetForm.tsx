@@ -3,6 +3,7 @@ import { ApiError, presetsApi } from '@/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import type { Preset, PresetInput } from '@/types'
 
@@ -25,12 +26,23 @@ const TEXT_FIELDS: { key: TextFieldKey; label: string; hint: string }[] = [
   { key: 'description', label: 'Описание', hint: 'Короткая заметка для себя, для чего этот пресет.' },
 ]
 
+const RHYME_SCHEMES: { value: string; label: string }[] = [
+  { value: 'free', label: 'Свободная (free)' },
+  { value: 'AABB', label: 'AABB — попарно' },
+  { value: 'ABAB', label: 'ABAB — через строку' },
+  { value: 'ABCB', label: 'ABCB — рифмуются 2 и 4' },
+  { value: 'ABBA', label: 'ABBA — кольцевая' },
+]
+
 interface FormValues {
   name: string
   genre: string
   bpm_min: string
   bpm_max: string
   energy: string
+  rhyme_scheme: string
+  syllables_min: string
+  syllables_max: string
   style_prompt: string
   negative_style_prompt: string
   sound_scene: string
@@ -53,6 +65,9 @@ function toFormValues(preset: Preset | null): FormValues {
     bpm_min: preset?.bpm_min?.toString() ?? '',
     bpm_max: preset?.bpm_max?.toString() ?? '',
     energy: preset?.energy?.toString() ?? '',
+    rhyme_scheme: preset?.rhyme_scheme ?? 'free',
+    syllables_min: preset?.syllables_min?.toString() ?? '',
+    syllables_max: preset?.syllables_max?.toString() ?? '',
     style_prompt: preset?.style_prompt ?? '',
     negative_style_prompt: preset?.negative_style_prompt ?? '',
     sound_scene: preset?.sound_scene ?? '',
@@ -78,6 +93,9 @@ function toPresetInput(values: FormValues): PresetInput {
     bpm_min: parseOptionalNumber(values.bpm_min),
     bpm_max: parseOptionalNumber(values.bpm_max),
     energy: parseOptionalNumber(values.energy),
+    rhyme_scheme: values.rhyme_scheme,
+    syllables_min: parseOptionalNumber(values.syllables_min),
+    syllables_max: parseOptionalNumber(values.syllables_max),
     style_prompt: optionalText(values.style_prompt),
     negative_style_prompt: optionalText(values.negative_style_prompt),
     sound_scene: optionalText(values.sound_scene),
@@ -179,6 +197,44 @@ export function PresetForm({ preset, onSaved, onCancel }: PresetFormProps) {
                 onChange={(event) => updateField('energy', event.target.value)}
               />
               <span className="font-normal text-xs text-muted-foreground">От 0 (тихо) до 1 (драйвово).</span>
+            </label>
+          </div>
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Схема рифмовки
+            <Select
+              value={values.rhyme_scheme}
+              onChange={(event) => updateField('rhyme_scheme', event.target.value)}
+            >
+              {RHYME_SCHEMES.map((scheme) => (
+                <option key={scheme.value} value={scheme.value}>
+                  {scheme.label}
+                </option>
+              ))}
+            </Select>
+            <span className="font-normal text-xs text-muted-foreground">Как рифмуются строки: AABB — попарно, ABAB — через строку. Свободная — без ограничения.</span>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-sm font-medium">
+              Слогов min
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                value={values.syllables_min}
+                onChange={(event) => updateField('syllables_min', event.target.value)}
+              />
+              <span className="font-normal text-xs text-muted-foreground">Нижняя граница, например 8. Оставьте пустым, если не важно.</span>
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm font-medium">
+              Слогов max
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                value={values.syllables_max}
+                onChange={(event) => updateField('syllables_max', event.target.value)}
+              />
+              <span className="font-normal text-xs text-muted-foreground">Верхняя граница, например 12, не меньше min. Оставьте пустым, если не важно.</span>
             </label>
           </div>
           {TEXT_FIELDS.map((field) => (

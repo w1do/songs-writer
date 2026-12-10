@@ -24,6 +24,20 @@ function formatBpm(preset: Preset): string | null {
   return null
 }
 
+function formatRhyme(preset: Preset): string | null {
+  if (!preset.rhyme_scheme || preset.rhyme_scheme === 'free') {
+    return null
+  }
+  return `рифма ${preset.rhyme_scheme}`
+}
+
+function formatSyllables(preset: Preset): string | null {
+  if (preset.syllables_min === null || preset.syllables_max === null) {
+    return null
+  }
+  return `${preset.syllables_min}–${preset.syllables_max} слогов`
+}
+
 export function PresetManager({ presets, onChange }: PresetManagerProps) {
   const [editing, setEditing] = useState<Preset | null>(null)
   const [formOpen, setFormOpen] = useState(false)
@@ -133,7 +147,9 @@ export function PresetManager({ presets, onChange }: PresetManagerProps) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{preset.name}</p>
                   <p className="mt-1 truncate text-sm text-muted-foreground">
-                    {[preset.genre, formatBpm(preset)].filter(Boolean).join(' · ')}
+                    {[preset.genre, formatBpm(preset), formatRhyme(preset), formatSyllables(preset)]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                 </div>
               </div>

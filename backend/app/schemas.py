@@ -10,8 +10,70 @@ def check_bpm_range(bpm_min: int | None, bpm_max: int | None) -> None:
         raise ValueError("bpm_min must be less than or equal to bpm_max")
 
 
+RHYME_SCHEMES: tuple[str, ...] = ("free", "AABB", "ABAB", "ABCB", "ABBA")
+
+
+def check_rhyme_scheme(value: str | None) -> str | None:
+    """Схема рифмовки из допустимого набора; пустая строка — как не задана."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if value.lower() == "free":
+        return "free"
+    scheme = value.upper()
+    if scheme not in RHYME_SCHEMES:
+        raise ValueError(
+            "Схема рифмовки должна быть одной из: " + ", ".join(RHYME_SCHEMES)
+        )
+    return scheme
+
+
+def check_syllables_range(
+    syllables_min: int | None, syllables_max: int | None
+) -> None:
+    """Слоги положительные, минимум не больше максимума."""
+    for value in (syllables_min, syllables_max):
+        if value is not None and value <= 0:
+            raise ValueError("Количество слогов должно быть больше нуля")
+    if (
+        syllables_min is not None
+        and syllables_max is not None
+        and syllables_min > syllables_max
+    ):
+        raise ValueError("Минимум слогов не может быть больше максимума")
+
+
+def check_syllables_pair(
+    syllables_min: int | None, syllables_max: int | None
+) -> None:
+    """Диапазон слогов задаётся парой: одно поле без второго не работает."""
+    if (syllables_min is None) != (syllables_max is None):
+        raise ValueError(
+            "Укажите и минимум, и максимум слогов или оставьте оба поля пустыми"
+        )
+
+
 STYLE_TEXT_LIMIT = 1000
 NEGATIVE_STYLE_LIMIT = 1000
+
+RULE_CATEGORIES: dict[str, str] = {
+    "forbidden_verbs": "Запрещённые и лишние глаголы",
+    "forbidden_words": "Запрещённые и лишние слова",
+    "rhyme": "Рифма",
+    "line_length": "Длина строк",
+    "structure": "Структура куплета и припева",
+    "style": "Стиль",
+}
+RuleCategory = Literal[
+    "forbidden_verbs",
+    "forbidden_words",
+    "rhyme",
+    "line_length",
+    "structure",
+    "style",
+]
 
 _STYLE_PARTS = (
     ("genre", "Genre"),
@@ -76,6 +138,7 @@ class SongCreate(BaseModel):
     idea: str = Field(min_length=1)
     title: str | None = Field(default=None, max_length=300)
     preset_id: uuid.UUID | None = None
+    reference_folder_id: int = Field(ge=1)
 
 
 class SongUpdate(BaseModel):
@@ -87,6 +150,7 @@ class SongUpdate(BaseModel):
     analysis: dict[str, Any] | None = None
     generation_settings: dict[str, Any] | None = None
     preset_id: uuid.UUID | None = None
+    reference_folder_id: int | None = Field(default=None, ge=1)
 
 
 class SongRead(BaseModel):
@@ -101,6 +165,8 @@ class SongRead(BaseModel):
     analysis: dict[str, Any] | None
     generation_settings: dict[str, Any] | None
     preset_id: uuid.UUID | None
+    reference_folder_id: int | None
+    reference_folder_name: str | None = None
     kind: str
     analysis_status: str | None
     created_at: datetime
@@ -141,6 +207,9 @@ class SongChatResponse(BaseModel):
     reply: str
     lyrics: str | None
     messages: list[MessageRead]
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
+    quality_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SongListItem(BaseModel):
@@ -179,6 +248,9 @@ class PresetCreate(BaseModel):
     bpm_min: int | None = None
     bpm_max: int | None = None
     energy: float | None = None
+    rhyme_scheme: str | None = None
+    syllables_min: int | None = None
+    syllables_max: int | None = None
     style_prompt: str | None = None
     negative_style_prompt: str | None = None
     sound_scene: str | None = None
@@ -192,9 +264,16 @@ class PresetCreate(BaseModel):
     def fit_limits(cls, data: Any) -> Any:
         return fit_preset_limits(data)
 
+    @field_validator("rhyme_scheme")
+    @classmethod
+    def validate_rhyme_scheme(cls, value: str | None) -> str | None:
+        return check_rhyme_scheme(value)
+
     @model_validator(mode="after")
     def validate_bpm(self) -> "PresetCreate":
         check_bpm_range(self.bpm_min, self.bpm_max)
+        check_syllables_pair(self.syllables_min, self.syllables_max)
+        check_syllables_range(self.syllables_min, self.syllables_max)
         return self
 
 
@@ -204,6 +283,9 @@ class PresetUpdate(BaseModel):
     bpm_min: int | None = None
     bpm_max: int | None = None
     energy: float | None = None
+    rhyme_scheme: str | None = None
+    syllables_min: int | None = None
+    syllables_max: int | None = None
     style_prompt: str | None = None
     negative_style_prompt: str | None = None
     sound_scene: str | None = None
@@ -217,9 +299,15 @@ class PresetUpdate(BaseModel):
     def fit_limits(cls, data: Any) -> Any:
         return fit_preset_limits(data)
 
+    @field_validator("rhyme_scheme")
+    @classmethod
+    def validate_rhyme_scheme(cls, value: str | None) -> str | None:
+        return check_rhyme_scheme(value)
+
     @model_validator(mode="after")
     def validate_bpm(self) -> "PresetUpdate":
         check_bpm_range(self.bpm_min, self.bpm_max)
+        check_syllables_range(self.syllables_min, self.syllables_max)
         return self
 
 
@@ -236,6 +324,9 @@ class PresetRead(BaseModel):
     bpm_min: int | None
     bpm_max: int | None
     energy: float | None
+    rhyme_scheme: str | None
+    syllables_min: int | None
+    syllables_max: int | None
     style_prompt: str | None
     negative_style_prompt: str | None
     sound_scene: str | None
@@ -291,6 +382,9 @@ class LineActionResult(BaseModel):
 
     variants: list[str] = Field(min_length=1, max_length=5)
     note: str | None = None
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
+    quality_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ContinueSectionRequest(BaseModel):
@@ -304,18 +398,25 @@ class ContinueSectionResult(BaseModel):
 
     variants: list[str] = Field(min_length=1, max_length=5)
     note: str | None = None
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
+    quality_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HookResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     variants: list[str] = Field(min_length=1, max_length=5)
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
 
 
 class ChorusResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     variants: list[list[str]] = Field(min_length=1, max_length=5)
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
 
 
 class DraftLyricsRequest(BaseModel):
@@ -328,6 +429,9 @@ class LyricsDraftResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     variants: list[str] = Field(min_length=1)
+    reference_warnings: list[str] | None = None
+    reference_notice: str | None = None
+    quality_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("variants", mode="before")
     @classmethod
@@ -368,3 +472,186 @@ class PrepareTrackResult(BaseModel):
     negative_style_prompt: str | None = None
     performance: str | None = None
     generation_settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReferenceFolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
+        return value
+
+
+class ReferenceFolderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
+        return value
+
+
+class ReferenceFolderRead(BaseModel):
+    id: int
+    name: str
+    texts_count: int
+    songs_count: int
+    index_status: str
+    index_error: str | None
+    indexed_at: datetime | None
+    created_at: datetime
+
+
+class ReferenceTextCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    text: str = Field(min_length=1, max_length=200_000)
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("text")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("text must not be blank")
+        return value
+
+
+class ReferenceTextUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    text: str | None = Field(default=None, min_length=1, max_length=200_000)
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("text")
+    @classmethod
+    def strip_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("text must not be blank")
+        return value
+
+
+class ReferenceTextListItem(BaseModel):
+    id: int
+    folder_id: int
+    title: str
+    source: str
+    filename: str | None
+    preview: str
+    chars_count: int
+    index_status: str
+    index_error: str | None
+    chunks_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReferenceTextRead(ReferenceTextListItem):
+    text: str
+
+
+class ReferenceUploadError(BaseModel):
+    filename: str
+    code: str
+    message: str
+
+
+class ReferenceUploadResponse(BaseModel):
+    items: list[ReferenceTextRead]
+    errors: list[ReferenceUploadError]
+
+
+class RuleCreate(BaseModel):
+    category: RuleCategory
+    title: str = Field(min_length=1, max_length=300)
+    text: str = Field(min_length=1)
+    source: str | None = Field(default=None, max_length=300)
+    is_active: bool = True
+    is_default: bool = False
+    position: int = 0
+
+    @field_validator("title", "text")
+    @classmethod
+    def strip_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("field must not be blank")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def normalize_source(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class RuleUpdate(BaseModel):
+    category: RuleCategory | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    text: str | None = Field(default=None, min_length=1)
+    source: str | None = Field(default=None, max_length=300)
+    is_active: bool | None = None
+    is_default: bool | None = None
+    position: int | None = None
+
+    @field_validator("title", "text")
+    @classmethod
+    def strip_required(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("field must not be blank")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def normalize_source(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class RuleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    category: str
+    title: str
+    text: str
+    source: str | None
+    is_active: bool
+    is_default: bool
+    position: int
+
+
+class RuleCategoryRead(BaseModel):
+    key: str
+    label: str

@@ -1,14 +1,18 @@
-import { songsApi } from '@/api'
-import { useState } from 'react'
+import { ApiError, referenceFoldersApi, songsApi } from '@/api'
+import { useEffect, useRef, useState } from 'react'
 import { ExportDialog } from '@/components/ExportDialog'
+import { ReferencesRequiredDialog } from '@/components/ReferencesRequiredDialog'
 import { SongChat } from '@/components/SongChat'
 import { type CopyItem, SongCopyButtons } from '@/components/SongCopyButtons'
+import { SongLyricsPanel } from '@/components/SongLyricsPanel'
 import { ReferenceUpload } from '@/components/ReferenceUpload'
 import { StoryPanel } from '@/components/StoryPanel'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Select } from '@/components/ui/select'
 import { parseLyricsSections, sectionKey } from '@/lib/lyrics'
-import type { Preset, Song } from '@/types'
+import { isReferenceFolderErrorCode, type ReferenceFolderErrorCode } from '@/lib/reference'
+import type { Preset, ReferenceFolder, Song } from '@/types'
 
 interface SongWorkspaceProps {
   song: Song
@@ -52,6 +56,35 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
   const [presetId, setPresetId] = useState(song.preset_id ?? '')
   const preset = presets.find((item) => item.id === presetId) ?? null
 
+  const [folders, setFolders] = useState<ReferenceFolder[]>([])
+  const [foldersError, setFoldersError] = useState<string | null>(null)
+  const [referenceFolderId, setReferenceFolderId] = useState(
+    song.reference_folder_id === null || song.reference_folder_id === undefined
+      ? ''
+      : String(song.reference_folder_id)
+  )
+  const [referencesDialog, setReferencesDialog] = useState<ReferenceFolderErrorCode | null>(null)
+  const folderSelectRef = useRef<HTMLSelectElement>(null)
+
+  useEffect(() => {
+    let active = true
+    referenceFoldersApi.list().then(
+      (list) => {
+        if (active) {
+          setFolders(list)
+        }
+      },
+      (err: unknown) => {
+        if (active) {
+          setFoldersError(err instanceof Error ? err.message : 'Не удалось загрузить папки референсов')
+        }
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+
   async function handlePresetChange(next: string) {
     const previous = presetId
     setPresetId(next)
@@ -61,7 +94,31 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
       setPresetId(previous)
     }
   }
-  const sections = parseLyricsSections(lyrics)
+
+  async function handleReferenceFolderChange(next: string) {
+    const folder = folders.find((item) => String(item.id) === next)
+    if (!folder) {
+      return
+    }
+    if (folder.texts_count === 0) {
+      setReferencesDialog('reference_folder_empty')
+      return
+    }
+    const previous = referenceFolderId
+    setReferenceFolderId(next)
+    try {
+      await songsApi.update(song.id, { reference_folder_id: folder.id })
+    } catch (err) {
+      setReferenceFolderId(previous)
+      if (err instanceof ApiError && err.status === 409 && isReferenceFolderErrorCode(err.code)) {
+        setReferencesDialog(err.code)
+      }
+    }
+  }
+
+  const referenceFolderName =
+    folders.find((item) => String(item.id) === referenceFolderId)?.name ?? song.reference_folder_name ?? null
+
   const hasLyrics = lyrics.trim().length > 0
 
   const copyItems: CopyItem[] = [
@@ -92,8 +149,41 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
       <Card size="sm">
         <CardHeader>
           <CardTitle>{song.title || 'Песня без названия'}</CardTitle>
-          <CardDescription>Пресет: {preset ? `${preset.name} (${preset.genre})` : 'не выбран'}</CardDescription>
+          <CardDescription>
+            Пресет: {preset ? `${preset.name} (${preset.genre})` : 'не выбран'} · Референсы:{' '}
+            {referenceFolderName ?? 'не выбраны'}
+          </CardDescription>
         </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Папка референсов
+            <Select
+              ref={folderSelectRef}
+              value={referenceFolderId}
+              disabled={folders.length === 0}
+              onChange={(event) => void handleReferenceFolderChange(event.target.value)}
+            >
+              <option value="" disabled>
+                {folders.length === 0 ? 'Нет папок референсов' : 'Выберите папку'}
+              </option>
+              {folders.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {folder.name} · {folder.texts_count > 0 ? `${folder.texts_count} текстов` : 'нет текстов'}
+                </option>
+              ))}
+            </Select>
+          </label>
+          {foldersError && (
+            <p role="alert" className="text-sm text-destructive">
+              {foldersError}
+            </p>
+          )}
+          {!referenceFolderId && !foldersError && (
+            <p className="text-xs text-muted-foreground">
+              Без папки референсов генерация текста недоступна.
+            </p>
+          )}
+        </CardContent>
       </Card>
 
       <Card>
@@ -113,32 +203,21 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
       <Card>
         <CardHeader>
           <CardTitle>Текст песни</CardTitle>
-          <CardDescription>Текст создаёт ИИ по истории и вашим просьбам в чате. Редактировать вручную нельзя.</CardDescription>
+          <CardDescription>
+            Текст создаёт ИИ по истории и вашим просьбам в чате. Строку можно выбрать и поправить точечно, не
+            перегенерируя весь текст.
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {hasLyrics ? (
-            <div className="flex flex-col gap-4">
-              {sections.map((section, index) => {
-                const key = sectionKey(section)
-                return (
-                  <section
-                    key={`${index}-${key}`}
-                    className={
-                      changedKeys.has(key)
-                        ? 'flex flex-col gap-1 rounded-md bg-primary/10 p-2'
-                        : 'flex flex-col gap-1 p-2'
-                    }
-                  >
-                    {section.label && (
-                      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        [{section.label}]
-                      </h3>
-                    )}
-                    <p className="whitespace-pre-wrap text-sm">{section.body}</p>
-                  </section>
-                )
-              })}
-            </div>
+            <SongLyricsPanel
+              key={`${song.id}-${lyrics}`}
+              songId={song.id}
+              lyrics={lyrics}
+              changedKeys={changedKeys}
+              onLyricsChange={handleLyricsChange}
+              onReferencesRequired={setReferencesDialog}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">
               Расскажите историю и напишите в чат, с чего начать.
@@ -158,9 +237,25 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
         presetId={presetId}
         onPresetChange={(id) => void handlePresetChange(id)}
         onLyricsChange={handleLyricsChange}
+        onReferencesRequired={setReferencesDialog}
       />
 
       {exportOpen && <ExportDialog songId={song.id} onClose={() => setExportOpen(false)} />}
+
+      {referencesDialog && (
+        <ReferencesRequiredDialog
+          code={referencesDialog}
+          onGoToReferences={() => {
+            setReferencesDialog(null)
+            window.location.hash = '#/references'
+          }}
+          onSelectFolder={() => {
+            setReferencesDialog(null)
+            folderSelectRef.current?.focus()
+          }}
+          onClose={() => setReferencesDialog(null)}
+        />
+      )}
     </div>
   )
 }

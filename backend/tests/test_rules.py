@@ -55,6 +55,7 @@ def test_rule_categories_returns_fixed_set(client):
         "line_length",
         "structure",
         "style",
+        "banned_words",
     ]
     assert body[0]["label"] == "Запрещённые и лишние глаголы"
 

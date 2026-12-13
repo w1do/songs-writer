@@ -211,16 +211,27 @@ def _post_chat_completion(
 
 
 def request_completion(
-    system_prompt: str, user_prompt: str, transport: httpx.BaseTransport | None = None
+    system_prompt: str,
+    user_prompt: str,
+    transport: httpx.BaseTransport | None = None,
+    *,
+    model: str | None = None,
+    temperature: float | None = None,
+    timeout_seconds: float | None = None,
 ) -> str:
     payload = {
-        "model": settings.ai_model,
+        "model": model or settings.ai_model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
+        "temperature": (
+            settings.ai_temperature if temperature is None else temperature
+        ),
     }
-    return _post_chat_completion(payload, transport)
+    if settings.ai_max_tokens is not None:
+        payload["max_tokens"] = settings.ai_max_tokens
+    return _post_chat_completion(payload, transport, timeout_seconds=timeout_seconds)
 
 
 def request_reference_analysis(

@@ -15,6 +15,15 @@ interface RuleDraft {
 
 const EMPTY_DRAFT: RuleDraft = { category: '', title: '', text: '' }
 
+const CATEGORY_LABELS: Record<string, string> = {
+  banned_words: 'Запрещённые слова (жёсткий список)',
+}
+
+const CATEGORY_HINTS: Record<string, string> = {
+  banned_words:
+    'Слова и выражения через запятую или с новой строки. AI не будет их использовать, а готовый текст проверяется по этому списку.',
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Не удалось выполнить действие'
 }
@@ -70,7 +79,7 @@ export function RulesManager() {
       knownKeys.add(rule.category)
       groups.push({
         key: rule.category,
-        label: rule.category,
+        label: CATEGORY_LABELS[rule.category] ?? rule.category,
         rules: rules.filter((item) => item.category === rule.category),
       })
     }
@@ -281,6 +290,11 @@ export function RulesManager() {
                             {category.label}
                           </option>
                         ))}
+                        {!categories.some((category) => category.key === editDraft.category) && (
+                          <option value={editDraft.category}>
+                            {CATEGORY_LABELS[editDraft.category] ?? editDraft.category}
+                          </option>
+                        )}
                       </Select>
                       <Input
                         aria-label="Заголовок правила"
@@ -294,6 +308,9 @@ export function RulesManager() {
                         value={editDraft.text}
                         onChange={(event) => setEditDraft({ ...editDraft, text: event.target.value })}
                       />
+                      {CATEGORY_HINTS[editDraft.category] && (
+                        <p className="text-xs text-muted-foreground">{CATEGORY_HINTS[editDraft.category]}</p>
+                      )}
                       <div className="flex justify-end gap-2">
                         <Button type="button" variant="ghost" size="sm" onClick={() => setEditingId(null)}>
                           Отмена
@@ -331,6 +348,9 @@ export function RulesManager() {
                   value={addDraft.text}
                   onChange={(event) => setAddDraft({ ...addDraft, text: event.target.value })}
                 />
+                {CATEGORY_HINTS[group.key] && (
+                  <p className="text-xs text-muted-foreground">{CATEGORY_HINTS[group.key]}</p>
+                )}
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setAddingCategory(null)}>
                     Отмена

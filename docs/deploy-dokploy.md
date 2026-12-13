@@ -7,7 +7,7 @@ Runbook описывает развёртывание AI Song Builder в Dokploy
 - `postgres` — образ `postgres:16`, данные хранятся в volume `pgdata`.
 - `qdrant` — образ `qdrant/qdrant:v1.19.2`, индекс референсных текстов, данные в volume `qdrant_data`. Порты наружу не публикуются, доступен только внутри Compose-сети на `http://qdrant:6333`.
 - `backend` — FastAPI, порт 8000 доступен только внутри Compose-сети.
-- `frontend` — nginx на порту 80 (только `expose`), проксирует `/api/` в `backend`.
+- `frontend` — nginx на порту 80 (только `expose`), проксирует `/api/` в `backend`; таймауты прокси — 180 с, подробнее ниже.
 
 Публичный доступ открывает Traefik Dokploy через домен, привязанный к сервису `frontend`.
 
@@ -16,6 +16,10 @@ Runbook описывает развёртывание AI Song Builder в Dokploy
 `backend` подключён только к сети стека и получает там алиас `songs-backend`, а nginx фронтенда проксирует `/api/` на `http://songs-backend:8000`. Короткое имя `backend` не используется: в общей сети `dokploy-network` оно занято чужим стеком, и `/api/` уходил в чужой контейнер. Алиас уникален, поэтому резолв не зависит от того, какие ещё контейнеры опубликованы в сетях Docker на сервере.
 
 `backend` в `dokploy-network` не подключается: снаружи нужен только `frontend`. Сеть `dokploy-network` фронтенду подключает сам Dokploy для Traefik, в `docker-compose.yml` её нет.
+
+### Таймауты прокси
+
+`location /api/` в `frontend/nginx.conf` задаёт `proxy_read_timeout 180s` и `proxy_send_timeout 180s`. Один запрос генерации включает вызов модели (до 60 с), критик (до 30 с, `AI_CRITIC_TIMEOUT`) и повторную попытку (ещё до 60 с), поэтому дефолтных 60 с nginx не хватает — ответ обрывался бы 504. Если таймаут модели или критика увеличивают, таймауты в `frontend/nginx.conf` поднимают вместе с ними.
 
 ### Требования
 
@@ -36,13 +40,23 @@ ADMIN_PASSWORD=
 AI_API_KEY=
 AI_BASE_URL=
 AI_MODEL=
+AI_TEMPERATURE=0.8
+AI_MAX_TOKENS=
+AI_CRITIC_ENABLED=true
+AI_CRITIC_MODEL=
+AI_CRITIC_TIMEOUT=30
 AI_EMBEDDING_MODEL=
 EMBEDDING_PROVIDER=
 EMBEDDING_BASE_URL=
 EMBEDDING_API_KEY=
 QDRANT_API_KEY=
 QDRANT_COLLECTION=
-REFERENCE_SEARCH_TOP_K=
+REFERENCE_SEARCH_CHUNK_LIMIT=30
+REFERENCE_MAX_REFS=3
+REFERENCE_MIN_SCORE=0.4
+REFERENCE_FULL_TEXTS_MAX=3
+REFERENCE_TEXT_MAX_CHARS=2500
+REFERENCE_BLOCK_LIMIT=8000
 COOKIE_SECURE=true
 ```
 
@@ -52,6 +66,9 @@ COOKIE_SECURE=true
 - `QDRANT_API_KEY` нужна только если в Qdrant включён API-ключ; в закрытой Compose-сети можно оставить пустой.
 - `EMBEDDING_PROVIDER=api` — боевой смысловой поиск; `hash` только для локальной разработки, семантики он не даёт.
 - `EMBEDDING_BASE_URL` и `EMBEDDING_API_KEY` пустые — берутся `AI_BASE_URL` и `AI_API_KEY`.
+- `AI_MAX_TOKENS` оставьте пустым или не задавайте: параметр просто не отправляется, а пустое значение в `.env` не разбирается как число.
+- `AI_CRITIC_MODEL` пустой — замечания к тексту генерирует та же модель, что `AI_MODEL`.
+- `REFERENCE_SEARCH_TOP_K` устарела: код её не читает, число чанков задаёт `REFERENCE_SEARCH_CHUNK_LIMIT`.
 - Значения секретов не записывайте в репозиторий, логи и чаты.
 
 ### Домен и HTTPS
@@ -92,6 +109,7 @@ COOKIE_SECURE=true
 - Открыть раздел «Правила»: стартовый набор на месте, правила включаются и выключаются.
 - При пустом `AI_API_KEY` AI-эндпоинты возвращают 502.
 - При остановленном `qdrant` генерация возвращает 503 `reference_unavailable`.
+- Долгий AI-запрос не обрывается 504: генерация с критиком и ретраем приходит целиком, прокси ждёт до 180 с.
 
 ### Локальная разработка
 

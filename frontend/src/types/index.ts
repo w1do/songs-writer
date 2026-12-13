@@ -176,6 +176,37 @@ export interface ReferenceFolder {
 
 export type ReferenceTextIndexStatus = 'pending' | 'indexed' | 'error'
 
+export interface ReferenceSyllableStats {
+  mean: number
+  min: number
+  max: number
+}
+
+export interface ReferenceRhymeProfile {
+  dominant_scheme: string
+  schemes: Record<string, number>
+  rhymed_line_share: number
+  multi_syllable_share: number
+  internal_rhyme_share: number
+  examples: string[][]
+}
+
+export interface ReferenceLexiconProfile {
+  top_words: string[]
+  unique_ratio: number
+}
+
+export interface ReferenceStyleProfile {
+  version: number
+  sections: number
+  lines: number
+  avg_lines_per_section: number
+  syllables: ReferenceSyllableStats
+  rhyme: ReferenceRhymeProfile
+  lexicon: ReferenceLexiconProfile
+  summary: string
+}
+
 export interface ReferenceText {
   id: number
   folder_id: number
@@ -187,6 +218,7 @@ export interface ReferenceText {
   index_status: ReferenceTextIndexStatus
   index_error: string | null
   chunks_count: number
+  style_profile?: ReferenceStyleProfile | null
   created_at: string
   updated_at: string
 }

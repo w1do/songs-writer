@@ -2,12 +2,13 @@ import { useEffect, useState, type DragEvent, type FormEvent } from 'react'
 import { Pencil, Trash2, X } from 'lucide-react'
 import { referenceTextsApi } from '@/api'
 import { ReferenceIndexBadge } from '@/components/ReferenceIndexBadge'
+import { ReferenceStyleProfileCard } from '@/components/ReferenceStyleProfileCard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { REFERENCE_TEXT_EXTENSIONS, validateReferenceTextFile } from '@/lib/reference'
 import { cn } from '@/lib/utils'
-import type { ReferenceFolder, ReferenceText, ReferenceUploadError } from '@/types'
+import type { ReferenceFolder, ReferenceStyleProfile, ReferenceText, ReferenceUploadError } from '@/types'
 
 interface ReferenceTextsPanelProps {
   folder: ReferenceFolder
@@ -21,6 +22,7 @@ interface EditState {
   id: number
   title: string
   text: string
+  styleProfile: ReferenceStyleProfile | null
 }
 
 function errorMessage(err: unknown): string {
@@ -179,7 +181,12 @@ export function ReferenceTextsPanel({ folder, reloadKey, onChanged }: ReferenceT
     setMessage(null)
     try {
       const detail = await referenceTextsApi.get(item.id)
-      setEditing({ id: detail.id, title: detail.title ?? '', text: detail.text })
+      setEditing({
+        id: detail.id,
+        title: detail.title ?? '',
+        text: detail.text,
+        styleProfile: detail.style_profile ?? null,
+      })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -422,29 +429,32 @@ export function ReferenceTextsPanel({ folder, reloadKey, onChanged }: ReferenceT
                 </p>
               )}
               {editing?.id === item.id && (
-                <form className="flex flex-col gap-2 rounded-md border p-2" onSubmit={handleSaveEdit}>
-                  <Input
-                    aria-label="Название текста"
-                    placeholder="Название"
-                    value={editing.title}
-                    onChange={(event) => setEditing({ ...editing, title: event.target.value })}
-                  />
-                  <Textarea
-                    required
-                    rows={8}
-                    aria-label="Текст референса"
-                    value={editing.text}
-                    onChange={(event) => setEditing({ ...editing, text: event.target.value })}
-                  />
-                  <div className="flex justify-end gap-2">
-                    <Button type="button" variant="ghost" size="sm" onClick={resetEditing}>
-                      Отмена
-                    </Button>
-                    <Button type="submit" size="sm" disabled={editPending || !editing.text.trim()}>
-                      {editPending ? 'Сохранение...' : 'Сохранить'}
-                    </Button>
-                  </div>
-                </form>
+                <>
+                  <form className="flex flex-col gap-2 rounded-md border p-2" onSubmit={handleSaveEdit}>
+                    <Input
+                      aria-label="Название текста"
+                      placeholder="Название"
+                      value={editing.title}
+                      onChange={(event) => setEditing({ ...editing, title: event.target.value })}
+                    />
+                    <Textarea
+                      required
+                      rows={8}
+                      aria-label="Текст референса"
+                      value={editing.text}
+                      onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button type="button" variant="ghost" size="sm" onClick={resetEditing}>
+                        Отмена
+                      </Button>
+                      <Button type="submit" size="sm" disabled={editPending || !editing.text.trim()}>
+                        {editPending ? 'Сохранение...' : 'Сохранить'}
+                      </Button>
+                    </div>
+                  </form>
+                  <ReferenceStyleProfileCard profile={editing.styleProfile} />
+                </>
               )}
             </li>
           ))}

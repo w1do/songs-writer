@@ -130,7 +130,8 @@ def test_preset_quality_columns_migration_upgrade_and_downgrade():
     run_migration_head()
     assert PRESET_QUALITY_COLUMNS <= _preset_columns()
 
-    run_alembic("downgrade", "-1")
+    # Откат за 0005: head ушёл дальше, относительного "-1" уже не хватает.
+    run_alembic("downgrade", "0004_quality_rules")
     assert not PRESET_QUALITY_COLUMNS & _preset_columns()
 
     run_migration_head()
@@ -139,3 +140,21 @@ def test_preset_quality_columns_migration_upgrade_and_downgrade():
 
 def _preset_columns() -> set[str]:
     return {column["name"] for column in inspect(engine).get_columns("presets")}
+
+
+def test_reference_style_profile_column_migration_upgrade_and_downgrade():
+    run_migration_head()
+    assert "style_profile" in _reference_text_columns()
+
+    run_alembic("downgrade", "-1")
+    assert "style_profile" not in _reference_text_columns()
+
+    run_migration_head()
+    assert "style_profile" in _reference_text_columns()
+
+
+def _reference_text_columns() -> set[str]:
+    return {
+        column["name"]
+        for column in inspect(engine).get_columns("reference_texts")
+    }

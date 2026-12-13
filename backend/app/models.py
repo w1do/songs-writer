@@ -144,6 +144,7 @@ class ReferenceText(Base):
     )
     filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
     text: Mapped[str] = mapped_column(Text)
+    style_profile: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     index_status: Mapped[str] = mapped_column(
         String(20), default="pending", server_default="pending"
     )

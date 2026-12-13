@@ -58,6 +58,8 @@ def check_syllables_pair(
 STYLE_TEXT_LIMIT = 1000
 NEGATIVE_STYLE_LIMIT = 1000
 
+BANNED_WORDS_CATEGORY = "banned_words"
+
 RULE_CATEGORIES: dict[str, str] = {
     "forbidden_verbs": "Запрещённые и лишние глаголы",
     "forbidden_words": "Запрещённые и лишние слова",
@@ -65,6 +67,7 @@ RULE_CATEGORIES: dict[str, str] = {
     "line_length": "Длина строк",
     "structure": "Структура куплета и припева",
     "style": "Стиль",
+    BANNED_WORDS_CATEGORY: "Запрещённые слова (жёсткий список)",
 }
 RuleCategory = Literal[
     "forbidden_verbs",
@@ -73,6 +76,7 @@ RuleCategory = Literal[
     "line_length",
     "structure",
     "style",
+    "banned_words",
 ]
 
 _STYLE_PARTS = (
@@ -572,6 +576,7 @@ class ReferenceTextListItem(BaseModel):
 
 class ReferenceTextRead(ReferenceTextListItem):
     text: str
+    style_profile: dict[str, Any] | None = None
 
 
 class ReferenceUploadError(BaseModel):

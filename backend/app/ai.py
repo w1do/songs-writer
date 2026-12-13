@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from typing import Any, NamedTuple, TypeVar
 
@@ -12,6 +13,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Message, Preset, ReferenceText, Rule, Song
 from app.schemas import (
+    BANNED_WORDS_CATEGORY,
     AnalyzeIdeaResult,
     ChatAIResult,
     ChorusResult,
@@ -30,7 +32,7 @@ from app.schemas import (
     SongRead,
     StructureResult,
 )
-from app.services import reference_index
+from app.services import reference_index, reference_profile
 from app.services.ai import (
     AIServiceError,
     build_chat_context,
@@ -40,41 +42,51 @@ from app.services.ai import (
     parse_structured,
     request_completion,
 )
-from app.services.quality import analyze_lines, build_quality_retry_note
+from app.services.critic import (
+    build_critic_retry_note,
+    critique_text,
+)
+from app.services.quality import (
+    analyze_lines,
+    build_quality_retry_note,
+    numbered_lines,
+    parse_banned_terms,
+)
 from app.services.reference_context import (
+    build_banned_terms_block,
     build_copy_retry_note,
-    build_fragments_block,
+    build_reference_block,
     build_reference_query,
     build_rules_block,
-    extract_generated_lines,
+    limit_banned_terms,
+    select_references,
 )
-from app.services.similarity import find_copied_lines
+from app.services.similarity import find_copied_lines, find_copied_rhyme_pairs
 
 router = APIRouter(prefix="/songs", dependencies=[Depends(require_session)])
+
+logger = logging.getLogger(__name__)
 
 SONG_CONTEXT_NOTE = (
     "В поле song переданы все настройки песни: story, idea, title, "
     "analysis (theme, emotion, genre, bpm, energy, structure), lyrics, "
-    "generation_settings целиком и track_settings целиком (style_prompt, "
-    "negative_style_prompt, performance и другие ключи), а также preset целиком "
-    "(name, genre, bpm_min, bpm_max, energy, style_prompt, negative_style_prompt, "
-    "sound_scene, hooks_prompt, effects_prompt, chorus_vocal_style, description, "
-    "rhyme_scheme, syllables_min, syllables_max), "
-    "если пресет выбран. Опирайся на эти данные и не переспрашивай то, что в них "
-    "уже есть. Жанр — контекст, а не жёсткое ограничение."
+    "generation_settings и track_settings целиком, а также preset "
+    "(name, genre, bpm, energy, rhyme_scheme, syllables_min, syllables_max, "
+    "style_prompt, negative_style_prompt, sound_scene, hooks_prompt, effects_prompt, "
+    "chorus_vocal_style, description), если пресет выбран. Опирайся на эти данные и "
+    "не переспрашивай то, что в них уже есть. Жанр — контекст, а не жёсткое ограничение."
 )
 
 QUALITY_NOTE = (
-    "Требования к тексту: слово не рифмуй с самим собой, его же формой и однокоренным; "
-    "не начинай несколько строк одним и тем же словом; одну мысль не пересказывай "
-    "другими словами. Окончание не подгоняй под рифму: порядок слов важнее, неточная "
-    "рифма с живой фразой лучше точной. Одна конкретная сцена на куплет, вывод — в "
-    "припеве. Ключевое слово проверь: если звучит в блоке чаще одного-двух раз, оставь "
-    "одно место. Клише-образы не бери, если они не перевёрнуты конкретикой. "
-    "Если в пресете задана схема рифмовки (rhyme_scheme) или диапазон слогов "
-    "(syllables_min–syllables_max), держись их: рифмуй строки по группам схемы и "
-    "укладывай строку в число слогов. Но смысл важнее: если строка ломается под "
-    "схему, оставь живую фразу и скажи об этом в note."
+    "Требования к тексту по убыванию важности: смысл, эмоция, естественность, ритм, "
+    "рифма. Слово не рифмуй с самим собой, его же формой и однокоренным; не начинай "
+    "несколько строк одним и тем же словом; одну мысль не пересказывай другими "
+    "словами. Порядок слов важнее рифмы: окончание не подгоняй, живая фраза с "
+    "неточной рифмой лучше точной ценой смысла. Одна конкретная сцена на куплет, "
+    "вывод — в припеве. Ключевое слово оставь в одном месте, клише-образы не бери "
+    "без конкретики. Если в пресете заданы rhyme_scheme или syllables_min–"
+    "syllables_max, рифмуй строки по группам схемы и держи число слогов; если строка "
+    "под них не ложится, оставь живую фразу и скажи об этом в note."
 )
 
 ANALYZE_IDEA_SYSTEM_PROMPT = (
@@ -176,17 +188,7 @@ PREPARE_TRACK_SYSTEM_PROMPT = (
 
 CHAT_SYSTEM_PROMPT = (
     "Ты помогаешь музыканту создать текст песни в режиме диалога. "
-    "В поле song переданы все настройки песни: story, idea, title, "
-    "analysis (theme, emotion, genre, bpm, energy, structure), lyrics, "
-    "generation_settings целиком и track_settings целиком (style_prompt, "
-    "negative_style_prompt, performance и другие ключи), а также preset целиком "
-    "(name, genre, bpm_min, bpm_max, energy, style_prompt, negative_style_prompt, "
-    "sound_scene, hooks_prompt, effects_prompt, chorus_vocal_style, description, "
-    "rhyme_scheme, syllables_min, syllables_max), "
-    "если пресет выбран. Поле messages — предыдущие реплики диалога, "
-    "поле message — текущая просьба. "
-    "Опирайся на эти данные и не переспрашивай то, что в них уже есть. "
-    "Жанр — контекст, а не жёсткое ограничение. "
+    "Поле messages — предыдущие реплики диалога, поле message — текущая просьба. "
     "Текст строится из секций с тегами на отдельной строке: "
     "[INTRO], [VERSE], [PRE-CHORUS], [CHORUS], [BRIDGE], [OUTRO]. "
     "Хуки и припевы выстраивай через [CHORUS]. "
@@ -195,12 +197,21 @@ CHAT_SYSTEM_PROMPT = (
     "Ответь только JSON-объектом с полями: "
     "reply (строка, краткий комментарий на языке пользователя), "
     "lyrics (строка с полным обновлённым текстом или null, если текст не менялся). "
+    + SONG_CONTEXT_NOTE
+    + " "
     + QUALITY_NOTE
 )
 
 CHAT_ACTION = "chat"
 CHAT_HISTORY_LIMIT = 20
 CHAT_ATTEMPTS = 2
+
+RETRY_TEXT_LIMIT = 2000
+RETRY_TEXT_TITLE = "Исправляемый вариант (строки пронумерованы):"
+RETRY_VARIANTS_NOTE = (
+    "вариантов было несколько, их строки пронумерованы подряд — "
+    "номера в замечаниях относятся именно к этому тексту."
+)
 
 REFERENCE_FOLDER_REQUIRED_MESSAGE = (
     "Выберите папку референсов или загрузите референсные тексты, чтобы продолжить."
@@ -210,16 +221,18 @@ REFERENCE_FOLDER_EMPTY_MESSAGE = (
 )
 REFERENCE_UNAVAILABLE_MESSAGE = "Референсы сейчас недоступны — повторите позже."
 REFERENCE_NOTICE = (
-    "Подходящих фрагментов в референсах не нашлось — текст написан по правилам."
+    "Подходящих референсов не найдено — текст написан без образцов."
 )
 
 
 class ReferencePromptContext(NamedTuple):
-    """Промпт с правилами и референсами, найденные фрагменты и признак «фрагментов нет»."""
+    """Промпт с правилами и образцами, их полные тексты, запрещённые слова и профили."""
 
     prompt: str
-    fragments: list[str]
-    no_fragments: bool
+    reference_texts: list[str]
+    no_references: bool
+    banned_terms: list[str]
+    rhyme_profiles: list[str]
 
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -288,29 +301,69 @@ def _request_text(request_payload: dict | None) -> str | None:
     return "\n".join(parts) or None
 
 
+def _banned_terms(rules: list[Rule]) -> list[str]:
+    """Термины жёсткого списка из активных правил категории `banned_words`.
+
+    Список обрезан `limit_banned_terms`: ровно его видит модель в промпте, и
+    он же уходит в проверку текста и в критика.
+    """
+    return limit_banned_terms(
+        parse_banned_terms(
+            "\n".join(
+                rule.text for rule in rules if rule.category == BANNED_WORDS_CATEGORY
+            )
+        )
+    )
+
+
+def _ensure_reference_profiles(db: Session, references: list[ReferenceText]) -> None:
+    """Достроить профили выбранных референсов: сбой не ломает генерацию."""
+    for reference in references:
+        try:
+            reference_profile.ensure_profile(db, reference)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Reference profile failed for text %s: %s",
+                reference.id,
+                type(exc).__name__,
+            )
+
+
+def _rhyme_profiles(references: list[ReferenceText]) -> list[str]:
+    summaries = [
+        reference_profile.profile_summary(reference.style_profile)
+        for reference in references
+    ]
+    return [summary for summary in summaries if summary]
+
+
 def _system_prompt_with_context(
     db: Session,
     base_prompt: str,
     folder_id: int | None,
     query: str,
 ) -> ReferencePromptContext:
-    """Дополнить системный промпт правилами и фрагментами референсов.
+    """Дополнить системный промпт правилами, образцами и запрещёнными словами.
 
-    Возвращает промпт, тексты найденных фрагментов для пост-проверки
-    на копирование и признак того, что подходящих фрагментов не нашлось.
-    Ошибка поиска даёт 503 без обращения к AI.
+    Порядок блоков: базовый промпт, правила, целые тексты образцов с профилями,
+    жёсткий список запрещённых слов — образцы ближе к концу, запреты последними.
+    Возвращает промпт, полные тексты показанных образцов для пост-проверки на
+    копирование, профили их рифмовки, запрещённые слова и признак того, что
+    образцов не нашлось. Ошибка индекса даёт 503 без обращения к AI; маленькая
+    папка обходится без Qdrant, поэтому её индекс и не нужен.
     """
+    rules = _active_rules(db)
+    banned_terms = _banned_terms(rules)
     blocks: list[str] = []
-    rules_block = build_rules_block(_active_rules(db))
+    rules_block = build_rules_block(rules)
     if rules_block:
         blocks.append(rules_block)
-    fragments: list[str] = []
-    no_fragments = False
+    reference_texts: list[str] = []
+    rhyme_profiles: list[str] = []
+    no_references = False
     if folder_id is not None:
         try:
-            chunks = reference_index.search(
-                folder_id, query, top_k=settings.reference_search_top_k
-            )
+            selection = select_references(db, folder_id, query)
         except reference_index.ReferenceIndexError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -319,16 +372,27 @@ def _system_prompt_with_context(
                     "message": REFERENCE_UNAVAILABLE_MESSAGE,
                 },
             ) from exc
-        fragments = [chunk.text for chunk in chunks if chunk.text.strip()]
-        fragments_block = build_fragments_block(chunks)
-        if fragments_block:
-            blocks.append(fragments_block)
+        _ensure_reference_profiles(db, selection.references)
+        reference_texts = [
+            reference.text
+            for reference in selection.references
+            if (reference.text or "").strip()
+        ]
+        rhyme_profiles = _rhyme_profiles(selection.references)
+        references_block = build_reference_block(selection.references)
+        if references_block:
+            blocks.append(references_block)
         else:
-            no_fragments = True
-    if not blocks:
-        return ReferencePromptContext(base_prompt, fragments, no_fragments)
+            no_references = True
+    banned_block = build_banned_terms_block(banned_terms)
+    if banned_block:
+        blocks.append(banned_block)
     return ReferencePromptContext(
-        f"{base_prompt}\n\n" + "\n\n".join(blocks), fragments, no_fragments
+        f"{base_prompt}\n\n" + "\n\n".join(blocks) if blocks else base_prompt,
+        reference_texts,
+        no_references,
+        banned_terms,
+        rhyme_profiles,
     )
 
 
@@ -371,8 +435,10 @@ def _run_ai_action(
     use_references: bool = True,
 ) -> ModelT:
     context = build_song_context(song, song.preset)
-    fragments: list[str] = []
-    no_fragments = False
+    reference_texts: list[str] = []
+    rhyme_profiles: list[str] = []
+    banned_terms: list[str] = []
+    no_references = False
     if use_references:
         prompt_context = _system_prompt_with_context(
             db,
@@ -381,8 +447,10 @@ def _run_ai_action(
             build_reference_query(context, _request_text(request_payload)),
         )
         system_prompt = prompt_context.prompt
-        fragments = prompt_context.fragments
-        no_fragments = prompt_context.no_fragments
+        reference_texts = prompt_context.reference_texts
+        rhyme_profiles = prompt_context.rhyme_profiles
+        banned_terms = prompt_context.banned_terms
+        no_references = prompt_context.no_references
     prompt_payload: dict = {"song": context, "request": request_payload or {}}
     log_metadata: dict = {
         "action": action,
@@ -397,27 +465,66 @@ def _run_ai_action(
     content, result = _request_structured(
         db, song, action, system_prompt, user_prompt, schema
     )
-    copied = _copied_lines(result, fragments)
-    issues = _quality_issues(result, song)
-    if copied or issues:
-        retry_prompt = f"{user_prompt}\n\n{_retry_note(copied, issues)}"
-        content, result = _request_structured(
-            db, song, action, system_prompt, retry_prompt, schema
-        )
-        remaining = _copied_lines(result, fragments)
-        if remaining:
-            result.reference_warnings = remaining
-        remaining_issues = _quality_issues(result, song)
-        if remaining_issues:
-            _attach_quality_warnings(result, remaining_issues)
-    _attach_reference_notice(result, no_fragments)
+    copied = _copied_lines(result, reference_texts)
+    issues = _quality_issues(result, song, banned_terms)
+    critique = _critique(result, rhyme_profiles, banned_terms, request_payload)
+    if copied or issues or critique:
+        retry_note = _retry_note(copied, issues, critique, _generated_blocks(result))
+        try:
+            content, retry_result = _request_structured(
+                db,
+                song,
+                action,
+                system_prompt,
+                f"{user_prompt}\n\n{retry_note}",
+                schema,
+            )
+        except HTTPException:
+            logger.warning("AI retry failed for action %s", action)
+            if issues:
+                _attach_quality_warnings(result, issues)
+            if copied:
+                result.reference_warnings = copied
+        else:
+            result = retry_result
+            remaining = _copied_lines(result, reference_texts)
+            if remaining:
+                result.reference_warnings = remaining
+            remaining_issues = _quality_issues(result, song, banned_terms)
+            if remaining_issues:
+                _attach_quality_warnings(result, remaining_issues)
+    _attach_reference_notice(result, no_references)
     log_message(db, song, "assistant", content, {"action": action})
     return result
 
 
-def _attach_reference_notice(result: BaseModel, no_fragments: bool) -> None:
-    """Пометить ответ, что подходящих фрагментов референсов не нашлось."""
-    if not no_fragments or "reference_notice" not in type(result).model_fields:
+def _critique(
+    result: BaseModel,
+    rhyme_profiles: list[str],
+    banned_terms: list[str],
+    request_payload: dict | None,
+) -> list[str]:
+    """Замечания критика к сгенерированному тексту; до одного вызова на ответ.
+
+    Критикуется только текст: действия без вариантов текста (структура,
+    подготовка трека, разбор) критика не вызывают.
+    """
+    if not settings.ai_critic_enabled:
+        return []
+    text = _generated_text(result)
+    if not text:
+        return []
+    return critique_text(
+        text,
+        rhyme_profile_summaries=rhyme_profiles,
+        banned_terms=banned_terms,
+        request_note=_request_text(request_payload),
+    )
+
+
+def _attach_reference_notice(result: BaseModel, no_references: bool) -> None:
+    """Пометить ответ, что подходящих референсов не нашлось."""
+    if not no_references or "reference_notice" not in type(result).model_fields:
         return
     result.reference_notice = REFERENCE_NOTICE
 
@@ -431,14 +538,49 @@ def _attach_quality_warnings(
     result.quality_warnings = issues
 
 
-def _retry_note(copied: list[str], issues: list[dict[str, Any]]) -> str:
-    """Текст повторной попытки: копирование из референсов и качество строк."""
+def _retry_note(
+    copied: list[str],
+    issues: list[dict[str, Any]],
+    critique: list[str],
+    blocks: list[str],
+) -> str:
+    """Текст повторной попытки: копирование, качество строк, критик и сам текст.
+
+    Замечания ссылаются на номера строк, поэтому в заметку попадает текст,
+    который проверялся, с той же нумерацией, что в детекторах.
+    """
     notes: list[str] = []
     if copied:
         notes.append(build_copy_retry_note(copied))
     if issues:
         notes.append(build_quality_retry_note(issues))
+    if critique:
+        notes.append(build_critic_retry_note(critique))
+    numbered = _numbered_text(blocks)
+    if numbered:
+        notes.append(numbered)
     return "\n\n".join(notes)
+
+
+def _numbered_text(blocks: list[str]) -> str:
+    """Проверенный текст с номерами строк в пределах RETRY_TEXT_LIMIT знаков.
+
+    Обрезка идёт по целым строкам: недописанной строки в заметке не бывает.
+    """
+    lines = [f"{number}. {text}" for number, text in numbered_lines(blocks)]
+    kept: list[str] = []
+    size = 0
+    for line in lines:
+        if size + len(line) + 1 > RETRY_TEXT_LIMIT:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    if not kept:
+        return ""
+    title = RETRY_TEXT_TITLE
+    if len([block for block in blocks if block.strip()]) > 1:
+        title = f"{title} {RETRY_VARIANTS_NOTE}"
+    return f"{title}\n" + "\n".join(kept)
 
 
 def _request_structured(
@@ -467,11 +609,29 @@ def _request_structured(
         ) from exc
 
 
-def _copied_lines(result: BaseModel, fragments: list[str]) -> list[str]:
-    """Строки ответа, повторяющие найденные фрагменты референсов."""
-    if not fragments:
+def _copied_lines(result: BaseModel, reference_texts: list[str]) -> list[str]:
+    """Строки ответа, повторяющие полные тексты показанных референсов."""
+    if not reference_texts:
         return []
-    return find_copied_lines("\n".join(extract_generated_lines(result)), fragments)
+    copied: list[str] = []
+    for block in _generated_blocks(result):
+        for line in _copied_text(block, reference_texts):
+            if line not in copied:
+                copied.append(line)
+    return copied
+
+
+def _copied_text(generated: str, reference_texts: list[str]) -> list[str]:
+    """Строки текста, копирующие референсы: совпадение строк и копии рифмопар."""
+    if not generated or not reference_texts:
+        return []
+    found = set(find_copied_lines(generated, reference_texts))
+    found.update(find_copied_rhyme_pairs(generated, reference_texts))
+    return [
+        line.strip()
+        for line in generated.splitlines()
+        if line.strip() and line.strip() in found
+    ]
 
 
 def _generated_blocks(result: BaseModel) -> list[str]:
@@ -492,6 +652,11 @@ def _generated_blocks(result: BaseModel) -> list[str]:
     return blocks
 
 
+def _generated_text(result: BaseModel) -> str:
+    """Сгенерированный текст целиком — то, что читает критик."""
+    return "\n\n".join(_generated_blocks(result))
+
+
 def _quality_options(preset: Preset | None) -> dict[str, Any]:
     """Настройки пресета для детектора: только схема и слоги, если заданы."""
     if preset is None:
@@ -504,12 +669,18 @@ def _quality_options(preset: Preset | None) -> dict[str, Any]:
     return options
 
 
-def _analyze_quality(value: str | list[str], song: Song) -> list[dict[str, Any]]:
-    return analyze_lines(value, **_quality_options(song.preset))
+def _analyze_quality(
+    value: str | list[str], song: Song, banned_terms: list[str] | None = None
+) -> list[dict[str, Any]]:
+    return analyze_lines(
+        value, banned_terms=banned_terms, **_quality_options(song.preset)
+    )
 
 
-def _quality_issues(result: BaseModel, song: Song) -> list[dict[str, Any]]:
-    return _analyze_quality(_generated_blocks(result), song)
+def _quality_issues(
+    result: BaseModel, song: Song, banned_terms: list[str] | None = None
+) -> list[dict[str, Any]]:
+    return _analyze_quality(_generated_blocks(result), song, banned_terms)
 
 
 @router.post(
@@ -689,7 +860,11 @@ def prepare_track(song_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 def _request_chat_result(
-    system_prompt: str, user_prompt: str, fragments: list[str], song: Song
+    system_prompt: str,
+    user_prompt: str,
+    reference_texts: list[str],
+    song: Song,
+    banned_terms: list[str] | None = None,
 ) -> tuple[str, ChatAIResult, list[str], list[dict[str, Any]]]:
     """Запрос к AI с одной повторной попыткой на невалидный JSON, копирование
     или недочёты качества текста."""
@@ -702,14 +877,15 @@ def _request_chat_result(
         except AIServiceError as exc:
             last_error = exc
             continue
-        copied = (
-            find_copied_lines(result.lyrics, fragments)
-            if result.lyrics and fragments
+        copied = _copied_text(result.lyrics or "", reference_texts)
+        issues = (
+            _analyze_quality(result.lyrics, song, banned_terms)
+            if result.lyrics
             else []
         )
-        issues = _analyze_quality(result.lyrics, song) if result.lyrics else []
         if (copied or issues) and attempt + 1 < CHAT_ATTEMPTS:
-            prompt = f"{user_prompt}\n\n{_retry_note(copied, issues)}"
+            note = _retry_note(copied, issues, [], [result.lyrics or ""])
+            prompt = f"{user_prompt}\n\n{note}"
             continue
         return content, result, copied, issues
     raise last_error
@@ -764,7 +940,7 @@ def chat(song_id: uuid.UUID, payload: SongChatRequest, db: Session = Depends(get
         build_reference_query(context, payload.message),
     )
     system_prompt = prompt_context.prompt
-    fragments = prompt_context.fragments
+    reference_texts = prompt_context.reference_texts
     user_message = log_message(
         db, song, "user", payload.message, {"action": CHAT_ACTION}
     )
@@ -773,7 +949,11 @@ def chat(song_id: uuid.UUID, payload: SongChatRequest, db: Session = Depends(get
     )
     try:
         content, result, warnings, issues = _request_chat_result(
-            system_prompt, user_prompt, fragments, song
+            system_prompt,
+            user_prompt,
+            reference_texts,
+            song,
+            prompt_context.banned_terms,
         )
     except AIServiceError as exc:
         log_message(db, song, "error", str(exc), {"action": CHAT_ACTION})
@@ -804,6 +984,6 @@ def chat(song_id: uuid.UUID, payload: SongChatRequest, db: Session = Depends(get
         response.reference_warnings = warnings
     if issues:
         response.quality_warnings = issues
-    if prompt_context.no_fragments:
+    if prompt_context.no_references:
         response.reference_notice = REFERENCE_NOTICE
     return response

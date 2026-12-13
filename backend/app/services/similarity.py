@@ -7,13 +7,16 @@ MARKER_RE = re.compile(r"\[[^\]]*\]")
 PUNCTUATION_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 SPACE_RE = re.compile(r"\s+")
 
+MIN_COPY_WORDS = 4
+COPY_RATIO = 0.88
+
 
 def find_copied_lines(
     generated: str,
     fragments: list[str],
     *,
-    min_words: int = 5,
-    ratio: float = 0.88,
+    min_words: int = MIN_COPY_WORDS,
+    ratio: float = COPY_RATIO,
 ) -> list[str]:
     """Вернуть строки сгенерированного текста, копирующие строки референсов.
 
@@ -51,6 +54,51 @@ def find_copied_lines(
             seen.add(normalized)
             copied.append(original)
     return copied
+
+
+def find_copied_rhyme_pairs(generated: str, fragments: list[str]) -> list[str]:
+    """Строки результата, копирующие рифмопару референса.
+
+    Рифмопара — две соседние строки. Пара считается скопированной, если
+    последние слова двух строк результата совпадают с последними словами
+    двух соседних строк референса в том же порядке: концовка рифмы — самый
+    узнаваемый след чужого текста.
+    """
+    if not generated or not fragments:
+        return []
+    reference_pairs = {
+        (first_word, second_word)
+        for fragment in fragments
+        for _, first_word, _, second_word in _adjacent_pairs(fragment)
+    }
+    if not reference_pairs:
+        return []
+    copied: list[str] = []
+    for first, first_word, second, second_word in _adjacent_pairs(generated):
+        if (first_word, second_word) not in reference_pairs:
+            continue
+        for line in (first, second):
+            if line not in copied:
+                copied.append(line)
+    return copied
+
+
+def _adjacent_pairs(text: str) -> list[tuple[str, str, str, str]]:
+    """Пары соседних непустых строк и последние слова каждой строки."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    pairs: list[tuple[str, str, str, str]] = []
+    for first, second in zip(lines, lines[1:]):
+        first_word = _last_word(first)
+        second_word = _last_word(second)
+        if not first_word or not second_word:
+            continue
+        pairs.append((first, first_word, second, second_word))
+    return pairs
+
+
+def _last_word(line: str) -> str:
+    words = normalize_line(line).split()
+    return words[-1] if words else ""
 
 
 def _is_copy(generated: str, reference: str, ratio: float) -> bool:

@@ -1,9 +1,10 @@
 """Механические проверки сгенерированного текста.
 
 Детектор ловит то, что видно без разбора смысла: саморифму, одно и то же слово
-в концах строк, дословный повтор строки, одинаковые зачины и тавтологию.
-Если в пресете заданы схема рифмовки или диапазон слогов, добавляются проверки
-`rhyme_scheme_mismatch` и `syllable_out_of_range`: без настроек они не работают.
+в концах строк, дословный повтор строки, одинаковые зачины, тавтологию и слова
+из жёсткого списка запрещённых (`banned_word`). Если в пресете заданы схема
+рифмовки или диапазон слогов, добавляются проверки `rhyme_scheme_mismatch` и
+`syllable_out_of_range`: без настроек они не работают.
 Замечания идут в повторную попытку генерации и в поле quality_warnings ответа,
 но ничего не блокируют: окончательное решение всегда за пользователем.
 
@@ -12,11 +13,13 @@
 варианты проверяются независимо, их строки не считаются повтором друг друга.
 """
 
-from typing import Any
+import re
+from typing import Any, NamedTuple
 
 from app.services.similarity import MARKER_RE, normalize_line
 
 CODE_LABELS: dict[str, str] = {
+    "banned_word": "запрещённое слово",
     "self_rhyme": "саморифма",
     "repeated_last_word": "одно слово в конце строк",
     "repeated_line": "повтор строки",
@@ -31,6 +34,77 @@ QUALITY_RETRY_NOTE = (
     "не подгоняя окончания под рифму и не теряя смысл:"
 )
 RETRY_LIMIT = 5
+
+BANNED_SPLIT_RE = re.compile(r"[,;\n]+")
+BANNED_MIN_TERM_LENGTH = 4
+BANNED_MIN_STEM_LENGTH = 3
+LATIN_WORD_RE = re.compile(r"^[a-z]")
+FIRST_PRIORITY_CODES = frozenset({"banned_word"})
+BANNED_ENDINGS = (
+    "ться",
+    "ыми",
+    "ими",
+    "ого",
+    "его",
+    "ому",
+    "ему",
+    "ами",
+    "ями",
+    "ешь",
+    "ишь",
+    "ете",
+    "ите",
+    "ой",
+    "ей",
+    "ый",
+    "ий",
+    "ая",
+    "яя",
+    "ое",
+    "ее",
+    "ые",
+    "ие",
+    "ую",
+    "юю",
+    "ым",
+    "им",
+    "ых",
+    "их",
+    "ом",
+    "ем",
+    "ам",
+    "ям",
+    "ах",
+    "ях",
+    "ов",
+    "ев",
+    "ью",
+    "ею",
+    "ою",
+    "ся",
+    "сь",
+    "ли",
+    "ла",
+    "ло",
+    "ет",
+    "ют",
+    "ут",
+    "ит",
+    "ат",
+    "ят",
+    "ть",
+    "а",
+    "я",
+    "у",
+    "ю",
+    "е",
+    "и",
+    "ы",
+    "о",
+    "ь",
+    "л",
+)
+BANNED_FORM_ENDINGS = ("", *BANNED_ENDINGS)
 
 CHORUS_MARKERS = ("chorus", "припев")
 MIN_WORD_LENGTH = 3
@@ -223,6 +297,7 @@ def analyze_lines(
     *,
     rhyme_scheme: str | None = None,
     syllables_range: tuple[int, int] | None = None,
+    banned_terms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Замечания по тексту: [{"code", "lines", "detail"}, ...].
 
@@ -232,18 +307,44 @@ def analyze_lines(
     rhyme_scheme — схема вида "AABB": строки одной буквы-группы должны
     рифмоваться между собой. syllables_range — допустимое число слогов в
     строке (слог — гласная). Без этих настроек обе проверки не запускаются.
+
+    banned_terms — термины жёсткого списка (уже разобранные
+    `parse_banned_terms`): русское слово совпадает с термином, если равно его
+    основе или основе с типичным окончанием из BANNED_ENDINGS — падежи и числа
+    ловятся, смена основы вроде «любить»/«люблю» — нет; см. `_banned_word`.
+    Замечания о запрещённых словах идут первыми.
     """
     scheme = _scheme_letters(rhyme_scheme)
+    patterns = _banned_patterns(banned_terms)
     documents = _parse(value)
     issues: list[dict[str, Any]] = []
     for blocks in documents:
         for _, lines in blocks:
-            issues.extend(_block_issues(lines, scheme, syllables_range))
+            issues.extend(_block_issues(lines, scheme, syllables_range, patterns))
         issues.extend(_repeated_line_issues(blocks))
     issues.sort(
-        key=lambda issue: (issue["lines"][0] if issue["lines"] else 0, issue["code"])
+        key=lambda issue: (
+            issue["code"] not in FIRST_PRIORITY_CODES,
+            issue["lines"][0] if issue["lines"] else 0,
+            issue["code"],
+        )
     )
     return issues
+
+
+def parse_banned_terms(text: str) -> list[str]:
+    """Термины жёсткого списка из текста правила.
+
+    Разделители — запятая, точка с запятой и перенос строки; выражение из
+    нескольких слов считается одним термином. Термины приводятся к нижнему
+    регистру с «ё» → «е», пустые и повторы отбрасываются, порядок сохраняется.
+    """
+    terms: list[str] = []
+    for part in BANNED_SPLIT_RE.split(text or ""):
+        term = normalize_line(part)
+        if term and term not in terms:
+            terms.append(term)
+    return terms
 
 
 def build_quality_retry_note(issues: list[dict[str, Any]]) -> str:
@@ -253,6 +354,16 @@ def build_quality_retry_note(issues: list[dict[str, Any]]) -> str:
         for issue in issues[:RETRY_LIMIT]
     ]
     return f"{QUALITY_RETRY_NOTE}\n" + "\n".join(lines)
+
+
+def numbered_lines(value: str | list[str]) -> list[tuple[int, str]]:
+    """Строки текста с теми же номерами, что стоят в замечаниях детектора."""
+    return [
+        (number, text)
+        for blocks in _parse(value)
+        for _, lines in blocks
+        for number, text, _ in lines
+    ]
 
 
 def _parse(
@@ -285,12 +396,21 @@ def _is_chorus(marker: str) -> bool:
     return any(word in text for word in CHORUS_MARKERS)
 
 
+class _BannedWord(NamedTuple):
+    """Слово текста совпадает с началом `prefix` или с одной из `forms`."""
+
+    prefix: str
+    forms: frozenset[str] | None
+
+
 def _block_issues(
     lines: list[tuple[int, str, list[str]]],
     scheme: str,
     syllables_range: tuple[int, int] | None,
+    patterns: list[tuple[str, list[_BannedWord]]],
 ) -> list[dict[str, Any]]:
     return [
+        *_banned_word_issues(lines, patterns),
         *_self_rhyme_issues(lines),
         *_repeated_last_word_issues(lines),
         *_same_line_start_issues(lines),
@@ -298,6 +418,85 @@ def _block_issues(
         *_rhyme_scheme_issues(lines, scheme),
         *_syllable_issues(lines, syllables_range),
     ]
+
+
+def _banned_word_issues(
+    lines: list[tuple[int, str, list[str]]],
+    patterns: list[tuple[str, list[_BannedWord]]],
+) -> list[dict[str, Any]]:
+    """В строке нашлось слово или выражение из жёсткого списка."""
+    issues: list[dict[str, Any]] = []
+    for number, _, words in lines:
+        for term, tokens in patterns:
+            if not _contains_terms(words, tokens):
+                continue
+            detail = (
+                f"в строке {number} использовано «{term}», перепиши строку без него"
+            )
+            issues.append(_issue("banned_word", [number], detail))
+    return issues
+
+
+def _banned_patterns(
+    terms: list[str] | None,
+) -> list[tuple[str, list[_BannedWord]]]:
+    """Термины с формами сравнения: (термин, [_BannedWord, ...])."""
+    patterns: list[tuple[str, list[_BannedWord]]] = []
+    for term in terms or []:
+        tokens = [_banned_word(token) for token in normalize_line(term).split()]
+        if tokens:
+            patterns.append((term, tokens))
+    return patterns
+
+
+def _banned_word(token: str) -> _BannedWord:
+    """Формы, которыми слово текста совпадает с одним словом термина.
+
+    Русское слово совпадает, если равно основе терминала или основе с типичным
+    словоизменительным окончанием из BANNED_ENDINGS: «душа» даёт «душа», «души»,
+    «душой», но не «душно». Слово короче четырёх букв сравнивается только
+    целиком: основа «сто» из «стой» поймала бы «стоит». Латиница совпадает по
+    началу слова.
+
+    Смена основы внутри парадигмы не ловится: «любить» не совпадёт с «люблю»,
+    «судьба» — с «судеб». Словарь основ здесь не заводится сознательно.
+    """
+    if LATIN_WORD_RE.match(token):
+        return _BannedWord(token, None)
+    if len(token) < BANNED_MIN_TERM_LENGTH:
+        return _BannedWord("", frozenset({token}))
+    stem = _banned_stem(token)
+    return _BannedWord("", frozenset(stem + ending for ending in BANNED_FORM_ENDINGS))
+
+
+def _banned_stem(token: str) -> str:
+    """Основа термина: самое длинное окончание, оставляющее не меньше трёх букв."""
+    for ending in BANNED_ENDINGS:
+        if (
+            token.endswith(ending)
+            and len(token) - len(ending) >= BANNED_MIN_STEM_LENGTH
+        ):
+            return token[: -len(ending)]
+    return token
+
+
+def _contains_terms(words: list[str], tokens: list[_BannedWord]) -> bool:
+    """Слова термина идут в строке подряд, каждое совпадает по своей основе."""
+    if len(tokens) > len(words):
+        return False
+    for start in range(len(words) - len(tokens) + 1):
+        if all(
+            _token_matches(words[start + offset], token)
+            for offset, token in enumerate(tokens)
+        ):
+            return True
+    return False
+
+
+def _token_matches(word: str, token: _BannedWord) -> bool:
+    if token.forms is None:
+        return word.startswith(token.prefix)
+    return word in token.forms
 
 
 def _self_rhyme_issues(

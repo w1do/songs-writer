@@ -12,6 +12,7 @@ from app.services.reference_index import (
     index_reference,
     remove_orphans,
     search,
+    search_references,
 )
 
 RAP_VERSE = (
@@ -20,6 +21,12 @@ RAP_VERSE = (
     "Мысли в голове несутся вразнобой\n"
     "Город засыпает, но я не сплю опять\n"
     "Каждый новый день как будто новый старт"
+)
+
+OTHER_VERSE = (
+    "[Припев]\n"
+    "Мы летим сквозь пустоту и звёздный дым\n"
+    "На орбите тихо и темно"
 )
 
 
@@ -148,6 +155,103 @@ def test_search_in_empty_folder_returns_empty(index):
 
 def test_search_without_collection_returns_empty(index):
     assert search(10, "любой запрос") == []
+
+
+def test_search_references_returns_one_match_per_reference(index):
+    index_reference(1, 10, "Длинный", RAP_VERSE * 6)
+    index_reference(2, 10, "Другой", OTHER_VERSE)
+    chunks = search(10, "я иду по улице и вижу как горит закат", top_k=30)
+
+    # Порог -1: у хэш-эмбеддингов близость к чужому тексту бывает отрицательной.
+    matches = search_references(
+        10,
+        "я иду по улице и вижу как горит закат",
+        max_refs=5,
+        min_score=-1.0,
+    )
+
+    assert len(chunks) > 2
+    assert len([chunk for chunk in chunks if chunk.reference_id == 1]) > 1
+    assert len(matches) == 2
+    assert [match.reference_id for match in matches] == [1, 2]
+    assert matches[0].title == "Длинный"
+    assert matches[0].score > matches[1].score
+    assert matches[0].score == max(
+        chunk.score for chunk in chunks if chunk.reference_id == 1
+    )
+
+
+def test_search_references_groups_chunks_by_reference(monkeypatch):
+    monkeypatch.setattr(
+        reference_index,
+        "search",
+        lambda folder_id, query, top_k=5: [
+            ReferenceChunk(1, 10, "Первый", 0, "начало", 0.31),
+            ReferenceChunk(1, 10, "Первый", 1, "середина", 0.72),
+            ReferenceChunk(2, 10, "Второй", 0, "другое", 0.55),
+            ReferenceChunk(2, 10, "Второй", 1, "ещё другое", 0.21),
+        ],
+    )
+
+    matches = search_references(10, "запрос", max_refs=5, min_score=0.0)
+
+    assert [(match.reference_id, match.score) for match in matches] == [
+        (1, 0.72),
+        (2, 0.55),
+    ]
+
+
+def test_search_references_filters_by_min_score(monkeypatch):
+    monkeypatch.setattr(
+        reference_index,
+        "search",
+        lambda folder_id, query, top_k=5: [
+            ReferenceChunk(1, 10, "Первый", 0, "близкий", 0.81),
+            ReferenceChunk(2, 10, "Второй", 0, "слабый", 0.42),
+        ],
+    )
+
+    matches = search_references(10, "запрос", max_refs=5, min_score=0.5)
+
+    assert [match.reference_id for match in matches] == [1]
+
+
+def test_search_references_keeps_best_match_below_threshold(monkeypatch):
+    monkeypatch.setattr(
+        reference_index,
+        "search",
+        lambda folder_id, query, top_k=5: [
+            ReferenceChunk(1, 10, "Первый", 0, "слабый", 0.31),
+            ReferenceChunk(2, 10, "Второй", 0, "ещё слабее", 0.12),
+        ],
+    )
+
+    matches = search_references(10, "запрос", max_refs=5, min_score=0.7)
+
+    assert [(match.reference_id, match.score) for match in matches] == [(1, 0.31)]
+
+
+def test_search_references_limits_number_of_references(monkeypatch):
+    monkeypatch.setattr(
+        reference_index,
+        "search",
+        lambda folder_id, query, top_k=5: [
+            ReferenceChunk(1, 10, "Первый", 0, "раз", 0.90),
+            ReferenceChunk(2, 10, "Второй", 0, "два", 0.80),
+            ReferenceChunk(3, 10, "Третий", 0, "три", 0.70),
+        ],
+    )
+
+    matches = search_references(10, "запрос", max_refs=2, min_score=0.0)
+
+    assert [match.reference_id for match in matches] == [1, 2]
+
+
+def test_search_references_without_hits_returns_empty(monkeypatch):
+    monkeypatch.setattr(reference_index, "search", lambda *args, **kwargs: [])
+
+    assert search_references(10, "запрос", max_refs=3, min_score=0.0) == []
+    assert search_references(10, "запрос", max_refs=0, min_score=0.0) == []
 
 
 def test_dimension_mismatch_reports_recreate(index):

@@ -39,6 +39,15 @@ class ReferenceChunk:
     score: float
 
 
+@dataclass
+class ReferenceMatch:
+    """Референс, выбранный смысловым поиском, и его лучший score по чанкам."""
+
+    reference_id: int
+    title: str
+    score: float
+
+
 def get_client() -> Any:
     """Лениво создать клиент Qdrant; используется и тестами."""
     global _client
@@ -169,6 +178,41 @@ def search(folder_id: int, query: str, top_k: int = 5) -> list[ReferenceChunk]:
         )
     result.sort(key=lambda chunk: chunk.score, reverse=True)
     return result
+
+
+def search_references(
+    folder_id: int,
+    query: str,
+    *,
+    max_refs: int,
+    min_score: float = 0.0,
+    chunk_limit: int | None = None,
+) -> list[ReferenceMatch]:
+    """Выбрать референсы по смыслу: один лучший score на референс.
+
+    Чанков запрашивается больше, чем нужно текстов, и они группируются по
+    reference_id: оценка референса — максимальный score его чанков, так что
+    повторяющийся припев не занимает все места в выдаче. Референсы ниже
+    min_score отбрасываются. Если порог не прошёл ни один, но попадания есть,
+    возвращается один лучший: модель не должна остаться без образца.
+    """
+    limit = (
+        chunk_limit if chunk_limit is not None else settings.reference_search_chunk_limit
+    )
+    if max_refs <= 0 or limit <= 0:
+        return []
+    best: dict[int, ReferenceMatch] = {}
+    for chunk in search(folder_id, query, top_k=limit):
+        current = best.get(chunk.reference_id)
+        if current is None or chunk.score > current.score:
+            best[chunk.reference_id] = ReferenceMatch(
+                reference_id=chunk.reference_id,
+                title=chunk.title,
+                score=chunk.score,
+            )
+    matches = sorted(best.values(), key=lambda match: match.score, reverse=True)
+    above_threshold = [match for match in matches if match.score >= min_score]
+    return (above_threshold or matches[:1])[:max_refs]
 
 
 def _run_qdrant(action: str, function: Any, *args: Any, **kwargs: Any) -> Any:

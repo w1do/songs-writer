@@ -1,4 +1,4 @@
-from app.services.similarity import find_copied_lines
+from app.services.similarity import find_copied_lines, find_copied_rhyme_pairs
 
 FRAGMENTS = [
     "[Куплет 1]\n"
@@ -72,3 +72,47 @@ def test_short_reference_lines_do_not_match_long_generated_lines():
     generated = "Это мой город, но другой, и я здесь чужой совсем"
 
     assert find_copied_lines(generated, fragments) == []
+
+
+def test_four_word_line_copy_is_found():
+    fragments = ["Город тихо засыпает снова"]
+    generated = "Город тихо засыпает снова"
+
+    assert find_copied_lines(generated, fragments) == [generated]
+
+
+def test_copied_rhyme_pair_is_found():
+    fragments = [
+        "[Куплет 1]\n"
+        "я считаю этажи и провода\n"
+        "и бегу по лужам в никуда"
+    ]
+    generated = (
+        "мы меняем этажи на провода\n"
+        "и летим по улицам в никуда"
+    )
+
+    assert find_copied_rhyme_pairs(generated, fragments) == generated.splitlines()
+
+
+def test_rhyme_pair_needs_adjacent_lines():
+    fragments = [
+        "я считаю этажи и провода\n"
+        "между нами сотни километров\n"
+        "и бегу по лужам в никуда"
+    ]
+    generated = (
+        "мы меняем этажи на провода\n"
+        "и летим по улицам в никуда"
+    )
+
+    assert find_copied_rhyme_pairs(generated, fragments) == []
+
+
+def test_rhyme_pair_ignores_different_endings():
+    fragments = [
+        "я считаю этажи и провода\n"
+        "и бегу по лужам в никуда"
+    ]
+
+    assert find_copied_rhyme_pairs("мы меняем этажи на дома\nи летим в города", fragments) == []

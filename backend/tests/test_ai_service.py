@@ -52,6 +52,25 @@ def test_request_completion_sends_chat_request_and_returns_content(ai_settings):
         {"role": "system", "content": "system text"},
         {"role": "user", "content": "user text"},
     ]
+    assert body["temperature"] == 0.8
+    assert "max_tokens" not in body
+
+
+def test_request_completion_sends_temperature_and_max_tokens_from_settings(
+    ai_settings, monkeypatch
+):
+    monkeypatch.setattr(settings, "ai_temperature", 0.35)
+    monkeypatch.setattr(settings, "ai_max_tokens", 700)
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return completion_response("Variant one")
+
+    request_completion("system", "user", transport=httpx.MockTransport(handler))
+
+    assert captured["body"]["temperature"] == 0.35
+    assert captured["body"]["max_tokens"] == 700
 
 
 def test_request_completion_maps_timeout_to_ai_service_error(ai_settings):
@@ -328,6 +347,9 @@ def test_analyze_reference_audio_sends_audio_part_and_returns_validated_result(
 
     body = captured["body"]
     assert body["model"] == "audio-test-model"
+    # Параметры текстовой генерации в запрос аудио-модели не уходят.
+    assert "temperature" not in body
+    assert "max_tokens" not in body
     assert body["messages"][1]["content"][1] == {
         "type": "input_audio",
         "input_audio": {

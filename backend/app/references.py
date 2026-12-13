@@ -31,7 +31,7 @@ from app.schemas import (
     ReferenceUploadError,
     ReferenceUploadResponse,
 )
-from app.services import reference_index
+from app.services import reference_index, reference_profile
 from app.services.parsing import MAX_FILE_BYTES, ReferenceParseError, extract_text
 
 router = APIRouter(dependencies=[Depends(require_session)])
@@ -115,7 +115,24 @@ def _text_list_item(text: ReferenceText) -> ReferenceTextListItem:
 
 
 def _text_read(text: ReferenceText) -> ReferenceTextRead:
-    return ReferenceTextRead(**_text_list_item(text).model_dump(), text=text.text)
+    return ReferenceTextRead(
+        **_text_list_item(text).model_dump(),
+        text=text.text,
+        style_profile=text.style_profile,
+    )
+
+
+def _apply_profile(text: ReferenceText) -> None:
+    """Пересчитать профиль рифмовки; сбой разбора не мешает сохранению текста."""
+    try:
+        text.style_profile = reference_profile.build_profile(text.text)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Reference style profile failed for text %s: %s",
+            text.id,
+            type(exc).__name__,
+        )
+        text.style_profile = None
 
 
 def _default_title(text: str) -> str:
@@ -208,6 +225,7 @@ def reindex_reference_folder(folder_id: int) -> None:
         )
         errors: list[str] = []
         for text in texts:
+            _apply_profile(text)
             error = _apply_index(text)
             if error is not None:
                 errors.append(f"«{text.title}»: {error}")
@@ -343,6 +361,7 @@ def create_reference_text(
         text=body.text,
     )
     db.add(text)
+    _apply_profile(text)
     db.commit()
     db.refresh(text)
     _index_text(db, text)
@@ -389,6 +408,7 @@ def upload_reference_texts(
             text=value,
         )
         db.add(text)
+        _apply_profile(text)
         db.commit()
         db.refresh(text)
         _index_text(db, text)
@@ -419,6 +439,7 @@ def update_reference_text(
     new_text = changes.get("text")
     if new_text is not None:
         text.text = new_text
+        _apply_profile(text)
     db.commit()
     db.refresh(text)
     if new_text is not None:

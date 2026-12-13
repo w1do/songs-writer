@@ -77,6 +77,12 @@ def client(monkeypatch):
         )
         connection.execute(
             text(
+                "ALTER TABLE reference_texts "
+                "ADD COLUMN IF NOT EXISTS style_profile JSONB"
+            )
+        )
+        connection.execute(
+            text(
                 "TRUNCATE songs, messages, presets, reference_folders, "
                 "reference_texts CASCADE"
             )
@@ -224,6 +230,69 @@ def test_paste_text_uses_first_line_as_title_and_indexes(client, index):
 
     folder_after = client.get("/reference-folders").json()[0]
     assert folder_after["texts_count"] == 1
+
+
+def test_paste_text_builds_style_profile(client, index):
+    folder = create_folder(client)
+    value = (
+        "[Куплет 1]\n"
+        "Я иду к тебе домой\n"
+        "Словно город стал стеной\n"
+        "За спиной гудят дороги\n"
+        "И сбиваются с тревоги"
+    )
+
+    response = paste_text(client, folder["id"], value)
+
+    assert response.status_code == 201
+    profile = response.json()["style_profile"]
+    assert profile["version"] == 1
+    assert profile["lines"] == 4
+    assert profile["rhyme"]["dominant_scheme"] == "AABB"
+    assert profile["summary"]
+    stored = client.get(f"/reference-texts/{response.json()['id']}").json()
+    assert stored["style_profile"] == profile
+
+
+def test_client_profile_is_read_only(client, index):
+    folder = create_folder(client)
+
+    response = client.post(
+        f"/reference-folders/{folder['id']}/texts",
+        json={"text": "одна строка без рифмы", "style_profile": {"version": 9}},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["style_profile"]["version"] == 1
+
+
+def test_patch_text_rebuilds_style_profile(client, index):
+    folder = create_folder(client)
+    created = paste_text(client, folder["id"], "первая строка\nвторая строка").json()
+    assert created["style_profile"]["lines"] == 2
+
+    updated = client.patch(
+        f"/reference-texts/{created['id']}",
+        json={"text": "[Припев]\nЯ иду к тебе домой\nСловно город стал стеной"},
+    )
+
+    assert updated.status_code == 200
+    profile = updated.json()["style_profile"]
+    assert profile["sections"] == 1
+    assert profile["lines"] == 2
+    assert profile["rhyme"]["dominant_scheme"] == "AABB"
+
+
+def test_title_only_patch_keeps_style_profile(client, index):
+    folder = create_folder(client)
+    created = paste_text(client, folder["id"], "первая строка\nвторая строка").json()
+
+    renamed = client.patch(
+        f"/reference-texts/{created['id']}", json={"title": "Новое имя"}
+    )
+
+    assert renamed.status_code == 200
+    assert renamed.json()["style_profile"] == created["style_profile"]
 
 
 def test_paste_text_truncates_default_title_to_60_chars(client, index):

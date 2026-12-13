@@ -66,6 +66,12 @@ def client(monkeypatch):
         )
         connection.execute(
             text(
+                "ALTER TABLE reference_texts "
+                "ADD COLUMN IF NOT EXISTS style_profile JSONB"
+            )
+        )
+        connection.execute(
+            text(
                 "TRUNCATE songs, messages, presets, reference_folders, "
                 "reference_texts CASCADE"
             )
@@ -1066,6 +1072,54 @@ def test_quality_issues_trigger_retry_and_return_warnings(client, monkeypatch):
     assert [issue["code"] for issue in body["quality_warnings"]] == ["tautology"]
     assert body["quality_warnings"][0]["lines"] == [1, 2, 3]
     assert "reference_warnings" not in body
+
+
+def test_retry_provider_error_keeps_first_variant(client, monkeypatch, caplog):
+    song = create_song(client)
+    result = json.dumps({"variants": [TAUTOLOGY_VARIANT], "note": None})
+    calls = []
+
+    def _call(system_prompt, user_prompt, transport=None):
+        calls.append(user_prompt)
+        if len(calls) == 1:
+            return result
+        raise AIServiceError("AI provider timed out")
+
+    monkeypatch.setattr(ai, "request_completion", _call)
+
+    with caplog.at_level("WARNING", logger="app.ai"):
+        response = client.post(
+            f"/songs/{song['id']}/continue-section",
+            json={"section": "[VERSE]\nфонари и асфальт"},
+        )
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    body = response.json()
+    assert body["variants"] == [TAUTOLOGY_VARIANT]
+    assert [issue["code"] for issue in body["quality_warnings"]] == ["tautology"]
+    assert "AI retry failed" in caplog.text
+
+
+def test_retry_invalid_json_keeps_first_variant(client, monkeypatch):
+    song = create_song(client)
+    replies = [json.dumps({"variants": [TAUTOLOGY_VARIANT], "note": None}), "не JSON"]
+    calls = []
+
+    def _call(system_prompt, user_prompt, transport=None):
+        calls.append(user_prompt)
+        return replies[len(calls) - 1]
+
+    monkeypatch.setattr(ai, "request_completion", _call)
+
+    response = client.post(
+        f"/songs/{song['id']}/continue-section",
+        json={"section": "[VERSE]\nфонари и асфальт"},
+    )
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert response.json()["variants"] == [TAUTOLOGY_VARIANT]
 
 
 def test_chat_quality_issues_trigger_retry_and_warning(client, monkeypatch):

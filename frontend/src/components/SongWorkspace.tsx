@@ -2,6 +2,7 @@ import { ApiError, referenceFoldersApi, songsApi } from '@/api'
 import { useEffect, useRef, useState } from 'react'
 import { ExportDialog } from '@/components/ExportDialog'
 import { ReferencesRequiredDialog } from '@/components/ReferencesRequiredDialog'
+import { SceneBuilder } from '@/components/SceneBuilder'
 import { SongChat } from '@/components/SongChat'
 import { type CopyItem, SongCopyButtons } from '@/components/SongCopyButtons'
 import { SongLyricsPanel } from '@/components/SongLyricsPanel'
@@ -12,6 +13,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Select } from '@/components/ui/select'
 import { parseLyricsSections, sectionKey } from '@/lib/lyrics'
 import { isReferenceFolderErrorCode, type ReferenceFolderErrorCode } from '@/lib/reference'
+import type { SceneState } from '@/lib/scene'
 import type { Preset, ReferenceFolder, Song } from '@/types'
 
 interface SongWorkspaceProps {
@@ -64,6 +66,7 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
       : String(song.reference_folder_id)
   )
   const [referencesDialog, setReferencesDialog] = useState<ReferenceFolderErrorCode | null>(null)
+  const [sceneState, setSceneState] = useState<SceneState>({ required: false, isComplete: false })
   const folderSelectRef = useRef<HTMLSelectElement>(null)
 
   useEffect(() => {
@@ -200,6 +203,14 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
 
       <StoryPanel songId={song.id} story={story} onSaved={setStory} />
 
+      <SceneBuilder
+        songId={song.id}
+        hasLyrics={hasLyrics}
+        onLyricsChange={handleLyricsChange}
+        onReferencesRequired={setReferencesDialog}
+        onSceneStateChange={setSceneState}
+      />
+
       <Card>
         <CardHeader>
           <CardTitle>Текст песни</CardTitle>
@@ -235,6 +246,7 @@ export function SongWorkspace({ song, presets }: SongWorkspaceProps) {
       <SongChat
         songId={song.id}
         presetId={presetId}
+        sceneLocked={sceneState.required && !sceneState.isComplete}
         onPresetChange={(id) => void handlePresetChange(id)}
         onLyricsChange={handleLyricsChange}
         onReferencesRequired={setReferencesDialog}

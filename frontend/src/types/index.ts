@@ -273,3 +273,53 @@ export interface RuleInput {
   is_active?: boolean
   position?: number
 }
+
+export type SceneStepType = 'Intro' | 'Verse' | 'Hook' | 'Chorus' | 'Bridge' | 'Outro'
+
+export interface SceneStep {
+  id: number
+  position: number
+  type: SceneStepType
+  description: string
+  block_text: string | null
+}
+
+export interface SceneIncompleteStep {
+  id: number
+  position: number
+  type: SceneStepType
+}
+
+export interface Scene {
+  song_id: UUID
+  required: boolean
+  steps: SceneStep[]
+  is_complete: boolean
+  incomplete_steps: SceneIncompleteStep[]
+  has_blocks: boolean
+}
+
+export interface SceneStepInput {
+  id?: number
+  type: SceneStepType
+  description: string
+}
+
+export type SceneGenerateMode = 'all' | 'resume'
+
+export interface SceneGenerateResult {
+  scene: Scene
+  lyrics: string
+  generated_step_ids: number[]
+  failed_step_id: number | null
+  error: string | null
+}
+
+export interface SceneRegenerateResult {
+  scene: Scene
+  lyrics: string
+}
+
+export interface SceneImproveResult {
+  description: string
+}

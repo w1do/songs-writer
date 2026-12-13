@@ -146,7 +146,8 @@ def test_reference_style_profile_column_migration_upgrade_and_downgrade():
     run_migration_head()
     assert "style_profile" in _reference_text_columns()
 
-    run_alembic("downgrade", "-1")
+    # Откат за 0006: head ушёл дальше, относительного "-1" уже не хватает.
+    run_alembic("downgrade", "0005_preset_rhyme_syllables")
     assert "style_profile" not in _reference_text_columns()
 
     run_migration_head()
@@ -157,4 +158,42 @@ def _reference_text_columns() -> set[str]:
     return {
         column["name"]
         for column in inspect(engine).get_columns("reference_texts")
+    }
+
+
+SCENE_STEP_COLUMNS = {
+    "id",
+    "song_id",
+    "position",
+    "type",
+    "description",
+    "block_text",
+    "created_at",
+    "updated_at",
+}
+
+
+def test_track_scene_steps_migration_upgrade_and_downgrade():
+    run_migration_head()
+    assert SCENE_STEP_COLUMNS <= _scene_step_columns()
+    assert ("song_id", "position") in _scene_step_unique_constraints()
+
+    run_alembic("downgrade", "-1")
+    assert not inspect(engine).has_table("scene_steps")
+
+    run_migration_head()
+    assert SCENE_STEP_COLUMNS <= _scene_step_columns()
+
+
+def _scene_step_columns() -> set[str]:
+    return {
+        column["name"]
+        for column in inspect(engine).get_columns("scene_steps")
+    }
+
+
+def _scene_step_unique_constraints() -> set[tuple[str, ...]]:
+    return {
+        tuple(constraint["column_names"])
+        for constraint in inspect(engine).get_unique_constraints("scene_steps")
     }

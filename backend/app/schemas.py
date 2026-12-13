@@ -478,6 +478,122 @@ class PrepareTrackResult(BaseModel):
     generation_settings: dict[str, Any] = Field(default_factory=dict)
 
 
+MAX_SCENE_STEPS = 30
+SCENE_STEP_DESCRIPTION_LIMIT = 2000
+SCENE_STEP_TYPES: tuple[str, ...] = (
+    "Intro",
+    "Verse",
+    "Hook",
+    "Chorus",
+    "Bridge",
+    "Outro",
+)
+SceneStepType = Literal["Intro", "Verse", "Hook", "Chorus", "Bridge", "Outro"]
+
+
+class SceneStepInput(BaseModel):
+    """Шаг сцены при замене сцены целиком: id существующего шага или новый."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int | None = Field(default=None, ge=1)
+    type: SceneStepType
+    description: str = Field(default="", max_length=SCENE_STEP_DESCRIPTION_LIMIT)
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class ScenePut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    steps: list[SceneStepInput] = Field(
+        default_factory=list, max_length=MAX_SCENE_STEPS
+    )
+
+
+class SceneStepRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    position: int
+    type: str
+    description: str
+    block_text: str | None
+
+
+class SceneStepBrief(BaseModel):
+    """Незаполненный шаг сцены: без описания и текста блока."""
+
+    id: int
+    position: int
+    type: str
+
+
+class SceneRead(BaseModel):
+    song_id: uuid.UUID
+    required: bool
+    steps: list[SceneStepRead]
+    is_complete: bool
+    incomplete_steps: list[SceneStepBrief]
+    has_blocks: bool
+
+
+class ImproveStepIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(min_length=1, max_length=SCENE_STEP_DESCRIPTION_LIMIT)
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Описание шага не может быть пустым")
+        return value
+
+
+class ImproveStepResult(BaseModel):
+    """Ответ ИИ на улучшение описания шага."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(min_length=1)
+
+
+class ImproveStepOut(BaseModel):
+    description: str
+
+
+class SceneGenerateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["all", "resume"] = "all"
+
+
+class SceneGenerateOut(BaseModel):
+    scene: SceneRead
+    lyrics: str
+    generated_step_ids: list[int] = Field(default_factory=list)
+    failed_step_id: int | None = None
+    error: str | None = None
+
+
+class SceneRegenerateOut(BaseModel):
+    scene: SceneRead
+    lyrics: str
+
+
+class SceneBlockResult(BaseModel):
+    """Ответ ИИ на генерацию одного блока: текст без тега Suno."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1)
+
+
 class ReferenceFolderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 

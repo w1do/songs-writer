@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     reference_full_texts_max: int = 3
     reference_text_max_chars: int = 2500
     reference_block_limit: int = 8000
+    track_scene_required: bool = False
 
 
 settings = Settings()

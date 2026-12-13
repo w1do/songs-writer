@@ -16,6 +16,12 @@ import type {
   Rule,
   RuleCategory,
   RuleInput,
+  Scene,
+  SceneGenerateMode,
+  SceneGenerateResult,
+  SceneImproveResult,
+  SceneRegenerateResult,
+  SceneStepInput,
   Song,
   SongChatResponse,
   SongCreateInput,
@@ -108,6 +114,17 @@ export const rulesApi = {
   create: (body: RuleInput) => request<Rule>('POST', '/rules', body),
   update: (id: number, body: Partial<RuleInput>) => request<Rule>('PATCH', `/rules/${id}`, body),
   remove: (id: number) => request<void>('DELETE', `/rules/${id}`),
+}
+
+export const sceneApi = {
+  get: (songId: string) => request<Scene>('GET', `/songs/${songId}/scene`),
+  save: (songId: string, steps: SceneStepInput[]) => request<Scene>('PUT', `/songs/${songId}/scene`, { steps }),
+  improveStep: (songId: string, description: string) =>
+    request<SceneImproveResult>('POST', `/songs/${songId}/scene/improve-step`, { description }),
+  generate: (songId: string, mode: SceneGenerateMode) =>
+    request<SceneGenerateResult>('POST', `/songs/${songId}/scene/generate`, { mode }),
+  regenerateStep: (songId: string, stepId: number) =>
+    request<SceneRegenerateResult>('POST', `/songs/${songId}/scene/steps/${stepId}/regenerate`),
 }
 
 export const aiApi = {

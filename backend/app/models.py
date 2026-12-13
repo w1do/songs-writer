@@ -1,7 +1,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -104,6 +114,11 @@ class Song(Base):
         cascade="all, delete-orphan",
         order_by="Message.created_at",
     )
+    scene_steps: Mapped[list["SceneStep"]] = relationship(
+        back_populates="song",
+        cascade="all, delete-orphan",
+        order_by="SceneStep.position",
+    )
 
     @property
     def reference_folder_name(self) -> str | None:
@@ -129,6 +144,34 @@ class Message(Base):
     )
 
     song: Mapped[Song] = relationship(back_populates="messages")
+
+
+class SceneStep(Base):
+    """Шаг сцены трека: тип из фиксированного набора, описание и текст блока."""
+
+    __tablename__ = "scene_steps"
+    __table_args__ = (
+        UniqueConstraint("song_id", "position", name="uq_scene_steps_song_position"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    song_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("songs.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer)
+    type: Mapped[str] = mapped_column(String(16))
+    description: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )
+    block_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    song: Mapped[Song] = relationship(back_populates="scene_steps")
 
 
 class ReferenceText(Base):

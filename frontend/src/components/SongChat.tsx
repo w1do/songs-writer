@@ -7,11 +7,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Textarea } from '@/components/ui/textarea'
 import { useSpeechInput } from '@/hooks/useSpeechInput'
 import { isReferenceFolderErrorCode, type ReferenceFolderErrorCode } from '@/lib/reference'
+import { readSceneError, sceneBlockerMessage } from '@/lib/scene'
 import type { ChatMessage, LyricsDraftResult, SongChatResponse } from '@/types'
 
 interface SongChatProps {
   songId: string
   presetId: string
+  sceneLocked: boolean
   onPresetChange: (presetId: string) => void
   onLyricsChange: (lyrics: string) => void
   onReferencesRequired: (code: ReferenceFolderErrorCode) => void
@@ -56,6 +58,7 @@ function referenceNoteFrom(
 export function SongChat({
   songId,
   presetId,
+  sceneLocked,
   onPresetChange,
   onLyricsChange,
   onReferencesRequired,
@@ -75,6 +78,11 @@ export function SongChat({
   function handleError(err: unknown) {
     if (err instanceof ApiError && err.status === 409 && isReferenceFolderErrorCode(err.code)) {
       onReferencesRequired(err.code)
+      return
+    }
+    const sceneError = readSceneError(err)
+    if (sceneError) {
+      setError(sceneBlockerMessage(sceneError))
       return
     }
     setError(errorMessage(err))
@@ -177,10 +185,20 @@ export function SongChat({
             <Sparkles className="size-4" />
             Придумать песню по AI
           </Button>
-          <Button variant="outline" disabled={draftPending || loading} onClick={() => void draftLyrics()}>
+          <Button
+            variant="outline"
+            title={sceneLocked ? 'Сначала заполните сцену трека' : undefined}
+            disabled={draftPending || loading || sceneLocked}
+            onClick={() => void draftLyrics()}
+          >
             {draftPending ? 'Создание черновика...' : 'Черновик текста'}
           </Button>
         </div>
+        {sceneLocked && (
+          <p className="text-xs text-muted-foreground">
+            Сначала заполните сцену трека — после этого «Черновик текста» станет доступен.
+          </p>
+        )}
         {draftVariants.length > 0 && (
           <div className="flex flex-col gap-2">
             {draftVariants.map((variant, index) => (

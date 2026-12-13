@@ -773,6 +773,11 @@ def draft_lyrics(
 ):
     song = _get_song(db, song_id)
     folder_id = _require_reference_folder(db, song)
+    if settings.track_scene_required:
+        # Локальный импорт: app.scene сам импортирует app.ai (общий конвейер).
+        from app.scene import require_complete_scene
+
+        require_complete_scene(db, song)
     if not song.analysis:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

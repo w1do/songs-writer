@@ -28,6 +28,10 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
+    networks:
+      default:
+        aliases:
+          - songs-backend
     env_file:
       - path: .env
         required: false
